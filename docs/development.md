@@ -1,0 +1,210 @@
+# Development
+
+**Snapshot:** 2026-12-25, `main` @ `26160a9`.
+
+This is the day-to-day guide for running, changing, and checking Colima
+Manager. Commands use **pnpm**; do not substitute npm or yarn.
+
+## Prerequisites
+
+- macOS (the app is configured as a macOS accessory application).
+- [Xcode](https://developer.apple.com/xcode/) or the Xcode command-line tools
+  for Tauri's native build.
+- [Rust](https://www.rust-lang.org/tools/install) (the CI image pins 1.96.1).
+- [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/). The repository
+  pins pnpm 11.8.0 in `package.json`'s `packageManager` field; the CI image
+  uses Node 24.
+- [Colima](https://github.com/colima-dev/colima#installation) installed and on
+  `PATH` for the app to manage a VM. Set `COLIMA_PATH` to an executable if the
+  GUI cannot find it.
+- Optional: Docker, for the containerized CI check and release tooling.
+
+The UI can launch without Colima installed, but status/start/stop will report
+that the CLI is unavailable.
+
+## First-time setup
+
+```bash
+pnpm install
+pnpm tauri dev
+```
+
+The first Rust build takes a while. The app starts **hidden in the menu bar**
+with no Dock icon: look for the tray icon and use **Open App** to show its
+window. Closing the window hides it again.
+
+`pnpm tauri dev` runs the complete desktop app (it starts the Vite dev server
+through `beforeDevCommand`). `pnpm dev` starts only the browser frontend; Tauri
+commands do not exist there, so use it only for purely visual work and expect
+`invoke` to fail.
+
+### Ports and dev host
+
+- The frontend dev server is fixed to **1420** with `strictPort: true`. If
+  another process owns the port, stop it first.
+- `TAURI_DEV_HOST` can override the Tauri dev host.
+- When `TAURI_DEV_HOST` is set, Vite uses port 1421 for HMR.
+- Vite ignores `src-tauri/**`; let `tauri dev` rebuild Rust changes.
+
+## Command reference
+
+Run these from the repository root unless a command says otherwise.
+
+| Command                | What it does                                              | When to use it                                 |
+| ---------------------- | --------------------------------------------------------- | ---------------------------------------------- |
+| `pnpm install`         | Install JS dependencies from the lockfile                 | After pulling or changing JS dependencies      |
+| `pnpm dev`             | Start Vite only on port 1420                              | Frontend-only visual work; not the desktop app |
+| `pnpm tauri dev`       | Start Vite + Rust and launch the desktop app              | Whenever testing real app behaviour            |
+| `pnpm build`           | `tsc && vite build` → `dist/`                             | After frontend/TS changes                      |
+| `pnpm preview`         | Preview the built Vite output                             | Quick check of the web build only              |
+| `pnpm tauri build`     | Build/package the desktop app                             | Release-style local check                      |
+| `pnpm build:macos`     | `pnpm tauri build --bundles dmg`                          | Build a macOS DMG locally                      |
+| `pnpm build:app`       | `pnpm tauri build --no-bundle`                            | Compile the app without installers             |
+| `pnpm lint:check`      | ESLint `src/` + Prettier check on TS/TSX                  | After frontend edits                           |
+| `pnpm lint:fix`        | ESLint `--fix` + Prettier write                           | To auto-fix frontend style issues              |
+| `pnpm lint:rust`       | `cargo clippy --manifest-path Cargo.toml` in `src-tauri`  | Quick Rust lint (does not add `-D warnings`)   |
+| `pnpm verify`          | Shared CI/pre-commit verification pipeline                | Before handing off; also runs on commit        |
+| `pnpm verify:rust`     | Rust fmt-check, Clippy (`-D warnings`), and `cargo check` | Rust-only slice of `pnpm verify`               |
+| `pnpm lint-staged-run` | Run lint-staged directly                                  | Debugging pre-commit staging checks            |
+| `pnpm tauri`           | Pass a command through to the Tauri CLI                   | Other Tauri CLI operations                     |
+
+There is **no test script and no test files at this snapshot**. See
+[Testing](#testing) for how to add them.
+
+`pnpm lint:check` and `pnpm lint:fix` use the declared Prettier devDependency.
+If the combined script is blocked in a restricted environment, run the local
+binaries directly:
+
+```bash
+./node_modules/.bin/eslint src/
+./node_modules/.bin/prettier --check 'src/**/*.{ts,tsx}'
+```
+
+## After changing code
+
+Choose the smallest check set that covers the change, then run the full
+baseline before handing off.
+
+| What changed                                           | Run at minimum                                                                                                                                                                                                                                                                                                                   | Notes                                                                                                   |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| TS/TSX in `src/`                                       | `pnpm lint:check` then `pnpm build`                                                                                                                                                                                                                                                                                              | Also exercise the behaviour with `pnpm tauri dev`.                                                      |
+| CSS only                                               | `pnpm build`                                                                                                                                                                                                                                                                                                                     | Visually check both light and dark appearance.                                                          |
+| Rust in `src-tauri/`                                   | `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`; `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings`; `cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features`; `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features` | Then run `pnpm tauri dev` to verify the real command flow. The tests command currently reports 0 tests. |
+| Tauri window/CSP config, capabilities, or `Info.plist` | `pnpm tauri dev` (restart) and `pnpm build`                                                                                                                                                                                                                                                                                      | Capability/permission failures often only appear at runtime.                                            |
+| `package.json`, `Cargo.toml`, lockfiles, dependencies  | Install/build checks relevant to the ecosystem, then the full baseline                                                                                                                                                                                                                                                           | Commit the corresponding lockfile. Avoid mixing unrelated dependency changes.                           |
+| Scripts, lint config, `tsconfig`, Vite config          | The affected check plus the full baseline                                                                                                                                                                                                                                                                                        | Update this file and `AGENTS.md` when commands/conventions change.                                      |
+| CI workflow or `Dockerfile`                            | The same command CI runs: `docker build --pull -t colima-manager-ci .`                                                                                                                                                                                                                                                           | Requires Docker. Tauri CI is manual-only while the self-hosted runner is unavailable.                   |
+| Docs only                                              | Re-read the links and claims                                                                                                                                                                                                                                                                                                     | No build needed, but verify commands/paths you mention still exist.                                     |
+
+### Full baseline (frontend + Rust)
+
+From the repository root:
+
+```bash
+pnpm lint:check
+pnpm build
+cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+```
+
+`pnpm verify` is the shared verification pipeline used by both the
+Dockerfile/CI and the pre-commit hook. It runs `pnpm lint:check`, `pnpm build`,
+`pnpm verify:rust` (`cargo fmt --check`, Clippy, and `cargo check`), and
+`pnpm tauri build --no-bundle`. The manual baseline above additionally runs
+`cargo test`.
+
+The containerized equivalent used by CI is:
+
+```bash
+docker build --pull -t colima-manager-ci .
+```
+
+**Current CI status:** `Tauri CI` is manual-only (`workflow_dispatch`) while
+the self-hosted runner is unavailable; the push and pull-request triggers are
+disabled. Run the Docker command locally, or start the workflow manually from
+the Actions tab once the runner is working.
+
+The `Dockerfile` installs Rust 1.96.1, Node 24, and pnpm 11.8.0, then runs
+`pnpm verify` — the same shared pipeline the pre-commit hook runs.
+
+## Pre-commit hook
+
+`.husky/pre-commit` runs, in order:
+
+1. `npx lint-staged` — for staged `src/**/*.{ts,tsx}` files: `eslint --fix`,
+   `prettier --write`, `eslint`, `prettier --check`. lint-staged re-stages fixes.
+2. `pnpm verify` — the shared CI pipeline: `pnpm lint:check`, `pnpm build`,
+   Rust format check, Clippy with `-D warnings`, `cargo check`, and
+   `pnpm tauri build --no-bundle`.
+
+`pnpm verify` does not run tests or `pnpm tauri dev`. If lint-staged fixes
+files, inspect the changes and make sure they are staged before retrying.
+If the hook fails, fix the cause in scope (including running
+`cargo fmt --manifest-path src-tauri/Cargo.toml --all` for Rust formatting),
+re-stage, and retry. Never bypass it with `--no-verify`.
+
+## Testing
+
+At this snapshot there is no `test` script in `package.json` and no test files
+in the Rust or frontend source. `cargo test --all-targets --all-features`
+compiles the test targets and reports zero tests.
+
+If you add tests:
+
+- Add a `pnpm test` script for frontend tests (for example Vitest + React
+  Testing Library) in `package.json`.
+- For Rust, add `#[cfg(test)]` modules and run
+  `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
+- Add it to the `verify` script in `package.json` so the Dockerfile/CI and
+  pre-commit hook run it too.
+- Document the new command in the table above and in the full baseline.
+
+### Manual verification checklist
+
+When changing runtime behaviour, verify in `pnpm tauri dev`:
+
+1. The app starts hidden in the menu bar; **Open App** shows/focuses the window.
+2. Status renders correctly for a stopped and a running VM, including missing
+   detail values.
+3. Start and Stop show their loading states and the refreshed state afterwards.
+4. A failure is visible to the user and can be dismissed or recovered from.
+5. Closing the window hides it; the tray remains available.
+6. Light and dark app appearances remain readable.
+
+`colima start`, `colima stop`, and related actions change local VM state and can
+take minutes. Do not run them as part of an automated or casual test unless
+that action is intended; prefer testing when the VM is already in the needed
+state, or ask the user.
+
+## Release and build output
+
+- `pnpm build:macos` builds a DMG; bundle output goes under
+  `src-tauri/target/release/bundle/`.
+- `pnpm build:app` builds without bundling.
+- Build output is ignored (`dist/`, `src-tauri/target/`) and must not be
+  committed.
+- The repository's release process is described by
+  [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md):
+  releases stay drafts until the user explicitly confirms publishing.
+- Version numbers are present in `package.json`, `src-tauri/Cargo.toml`, and
+  `src-tauri/tauri.conf.json`; keep them in sync when bumping.
+
+## Troubleshooting
+
+| Symptom                                                 | Check                                                                                                                                    |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| App window is not visible after `pnpm tauri dev`        | This is expected; use the menu-bar tray → **Open App**.                                                                                  |
+| `colima` not found when launched from Finder/app bundle | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`. |
+| Vite fails with "Port 1420 is already in use"           | Free the port or stop the other dev server; the port is strict by design.                                                                |
+| `pnpm lint:check` cannot create a `pnpm dlx` cache      | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                             |
+| Frontend says Tauri invoke is unavailable               | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                           |
+| Rust changes do not appear                              | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                     |
+
+## Documentation upkeep
+
+When a command, script, prerequisite, check, or troubleshooting step changes,
+update this file. For architecture, structure, and agent-facing rules, update
+[architecture.md](architecture.md), [project-structure.md](project-structure.md),
+or [agent-guide.md](agent-guide.md) respectively.

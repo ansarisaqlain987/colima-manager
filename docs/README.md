@@ -1,0 +1,69 @@
+# Colima Manager — developer documentation
+
+This folder is the tracked guide for people and AI coding agents changing
+Colima Manager. It explains how the current application works, where code
+belongs, and what to run after making a change.
+
+> **Conventions first:** read [`../AGENTS.md`](../AGENTS.md). Its repository
+> rules take precedence. If this documentation and the code disagree, trust the
+> code and update the docs in the same change.
+
+**Documentation snapshot:** 2026-12-25, reviewed at `main` @ `26160a9`.
+
+## Read in this order
+
+1. [`../AGENTS.md`](../AGENTS.md) — repository rules, skills, and commands.
+2. [architecture.md](architecture.md) — how the desktop app is wired together.
+3. [project-structure.md](project-structure.md) — folder map and where code goes.
+4. [development.md](development.md) — setup, run, and post-change checks.
+5. [agent-guide.md](agent-guide.md) — task recipes and guardrails for AI agents.
+
+## Documents
+
+| Document                                     | What it covers                                                                    |
+| -------------------------------------------- | --------------------------------------------------------------------------------- |
+| [architecture.md](architecture.md)           | Frontend/backend flow, commands, tray and window lifecycle, security, data flow.  |
+| [project-structure.md](project-structure.md) | Directory tree, file responsibilities, and placement rules for new code.          |
+| [development.md](development.md)             | Prerequisites, daily commands, and exactly what to run after each type of change. |
+| [agent-guide.md](agent-guide.md)             | Orientation, invariants, common recipes, guardrails, and a done checklist.        |
+
+## What this repository is
+
+- A **macOS menu-bar desktop app** for managing a local
+  [Colima](https://github.com/colima-dev/colima) VM.
+- Built with **Tauri 2**: a React 19 + TypeScript 5.8 + Vite 7 frontend in
+  `src/`, and a Rust backend in `src-tauri/`.
+- The frontend invokes three Rust/Tauri commands: `get_colima_status`,
+  `colima_start`, and `colima_stop`. The backend runs the user's `colima` CLI
+  and returns plain status data or an error string.
+- It is an accessory app (`LSUIElement`): it starts hidden, has no Dock icon,
+  and lives in the menu bar. Closing its window hides it; the tray menu's
+  **Open App** item shows it again.
+- It currently manages the default Colima profile through the UI.
+
+## Quick start
+
+```bash
+pnpm install
+pnpm tauri dev
+```
+
+`pnpm tauri dev` builds and launches the real desktop app. `pnpm dev` starts
+only the browser frontend, where Tauri commands are unavailable. After making
+a change, use the checklist in [development.md](development.md#after-changing-code).
+
+## Keeping these docs current
+
+Documentation is part of the change. Update the matching file whenever
+behaviour, commands, structure, or tooling changes:
+
+- **Architecture or command flow changed?** Update [architecture.md](architecture.md).
+- **Files moved, added, or new kinds of code introduced?** Update
+  [project-structure.md](project-structure.md).
+- **Script, dependency, tooling, or check added/changed?** Update
+  [development.md](development.md).
+- **Agent workflow or repository rule changed?** Update
+  [agent-guide.md](agent-guide.md) and/or [`../AGENTS.md`](../AGENTS.md).
+
+Local review notes are kept outside version control and are not part of this
+documentation set.

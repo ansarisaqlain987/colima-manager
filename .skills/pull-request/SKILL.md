@@ -1,43 +1,77 @@
 # Pull Request Skill
 
-Use this skill when the user wants to create or update a Pull Request. It uses GitHub CLI (`gh`).
+Use this skill when the user explicitly asks to create or update a Pull Request.
+It uses the GitHub CLI (`gh`). Every PR in this repository targets `main`.
 
 ## Prerequisites
 
-- `gh` must be authenticated. If `gh auth status` fails, ask the user to authenticate first.
-- The branch must have its changes committed (the code-commit skill can handle this first).
+- `gh` is installed and authenticated. Run `gh auth status`; if it fails, stop
+  and ask the user to run `gh auth login`.
+- The working tree is clean and the change is committed. If there are
+  uncommitted changes, stop and offer the `code-commit` skill; do not commit as
+  part of this skill unless the user asks.
+- `origin` exists and the current branch is not `main`.
+  If the user is on `main`, ask how they want to proceed rather than creating or
+  switching branches yourself.
+- The branch is pushed to `origin` before creating the PR. A request to open a
+  PR implies pushing the current branch if needed; never force-push.
 
 ## Workflow
 
-### 1. Determine branch information
+### 1. Verify the repository, branch, and commits
 
-Get remote URL and current branch:
-
-```
-git remote get-url origin
+```bash
+gh auth status
+gh repo view --json nameWithOwner,url
+git remote -v
 git branch --show-current
-git log --oneline <origin/main>..HEAD   # show what's new since main
+git status --short --branch
 ```
 
-If `origin` is missing, check `git remote -v` and ask the user to set up the remote before proceeding.
+If authentication or `origin` is missing, stop and ask the user to fix it.
 
-### 2. Check for existing PRs on this branch
+Fetch `main` and inspect what the PR will contain:
 
+```bash
+git fetch origin
+git log --oneline origin/main..HEAD
+git diff --stat origin/main...HEAD
 ```
-gh pr list --head <branch> --base main --state all --json number,title,state,url
+
+If there are no commits ahead of `origin/main`, stop and report that there is
+nothing to open a PR for.
+
+### 2. Make sure the branch is on GitHub
+
+If the branch has no upstream or is ahead of it, push it:
+
+```bash
+git push -u origin "$(git branch --show-current)"
 ```
 
-### 3. Act based on match count
+Never force-push. If the push is rejected, report the reason to the user rather
+than rewriting history.
 
-| Scenario         | Action                                                                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| **No PRs**       | Create a new PR: `gh pr create --base main --title "<title>" --body "<body>"`                                                               |
-| **One PR**       | Update its description only: `gh pr edit <number> --body "<new body>"`. Do NOT update the PR title — it should remain as originally created. |
-| **Multiple PRs** | Present all matching PRs (number, title, state, URL). Ask the user which one to update. If the user is unsure, default to the open PR.      |
+### 3. Check for open PRs from this branch
 
-### 4. Crafting the PR description
+```bash
+branch="$(git branch --show-current)"
+gh pr list --head "$branch" --base main --state open --json number,title,url
+```
 
-Include all of these sections (omit heading if there are no entries):
+Only **open** PRs count as existing PRs. A closed or merged PR from the same
+branch is history; do not edit it — create a new PR instead.
+
+| Open PRs        | Action                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **0**           | Create a new PR against `main`.                                                                                                 |
+| **1**           | Update its description only: `gh pr edit <number> --body-file <file>`. Do not change the title unless the user explicitly asks. |
+| **More than 1** | Show each PR's number, title, and URL, then ask the user which one to update. Do not choose automatically.                      |
+
+### 4. Write the PR description
+
+Use these sections. Include the headings that apply; do not invent results for
+empty sections.
 
 ```markdown
 ## What
@@ -55,14 +89,41 @@ Include all of these sections (omit heading if there are no entries):
 
 ## Testing
 
-<How this was verified>
+<Commands run and their results, plus any manual verification>
 
 ## Checklist
 
-- [ ] Lint passes (`pnpm lint:check`)
-- [ ] Build passes locally (`pnpm build`)
+- [ ] `pnpm lint:check`
+- [ ] `pnpm build`
+- [ ] Rust checks pass (if `src-tauri/` changed)
+- [ ] Verified in `pnpm tauri dev` (if runtime behaviour changed)
 ```
 
-### 5. Final step
+- Include a **Screenshots** section for UI changes when useful.
+- List the actual checks from `docs/development.md` that were run. Mark a
+  checkbox only when the check actually ran and passed; if something was not
+  run, say so instead of ticking it.
+- Keep the title concise. If the user supplied one, use it. For an update, do
+  not change an existing title unless asked.
 
-Echo back the PR URL after creation or update, and offer `Run the code-commit skill first?` if there are uncommitted changes.
+Write a multiline body to a temporary file outside the repository, then pass it
+with `--body-file`; quote all paths. For example:
+
+```bash
+gh pr create --base main --head "$branch" --title "<title>" --body-file /tmp/pr-body.md
+```
+
+### 5. Verify and report
+
+After creating or updating the PR, confirm it with:
+
+```bash
+gh pr view <number> --json number,title,state,url,baseRefName
+```
+
+Report the PR number, title, action taken (created or updated), and URL.
+Confirm the base is `main`. If there were uncommitted changes, mention them and
+offer the `code-commit` skill — do not commit them yourself.
+
+Never merge, close, reopen, or mark a PR ready without the user's explicit
+request.

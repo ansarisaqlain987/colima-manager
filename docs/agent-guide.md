@@ -1,0 +1,165 @@
+# AI agent guide
+
+This is the short operating manual for AI coding agents working on Colima
+Manager. Read [`../AGENTS.md`](../AGENTS.md) first; it remains the source of
+truth for repository rules.
+
+## Orientation order
+
+1. [`../AGENTS.md`](../AGENTS.md) — rules, skills, commands.
+2. [architecture.md](architecture.md) — how the app fits together.
+3. [project-structure.md](project-structure.md) — where code belongs.
+4. [development.md](development.md) — commands and required checks.
+5. The exact source files for the area you will change.
+
+The docs describe the code at `main` @ `26160a9` (2026-12-25). Trust the code if
+it differs, then fix the docs in the same change.
+
+## Mental model
+
+- React 19 + TypeScript UI in `src/App.tsx` (styles in `src/App.css`).
+- Tauri 2 + Rust host in `src-tauri/src/lib.rs`; `main.rs` is only bootstrap.
+- Three registered commands: `get_colima_status`, `colima_start`,
+  `colima_stop`.
+- The Rust host runs the `colima` CLI in blocking child processes; the UI never
+  spawns processes or touches the filesystem itself.
+- The app is a macOS menu-bar accessory app: starts hidden, uses a tray menu,
+  hides on window close.
+- Both frontend and backend rely on a shared shape:
+  `active`, `container_runtime`, `cpu`, `memory`, `disk`.
+
+## Invariants — do not break these
+
+- **Register every Tauri command** in `tauri::generate_handler![]` in
+  `src-tauri/src/lib.rs`. The frontend's `invoke` name must match exactly.
+- **Use snake_case JSON fields.** Rust `ColimaStatus` has `container_runtime`
+  and the TS interface uses the same. Change both sides together.
+- **Do not block the event loop.** Keep blocking `Command::output()` work
+  inside `tauri::async_runtime::spawn_blocking`, as the existing commands do.
+- **No shell strings.** Use `Command::arg(...)` for each argument. Do not pass
+  user input through `sh -c`.
+- **Port 1420 is fixed** in `vite.config.ts` and `tauri.conf.json`. HMR uses
+  1421 when `TAURI_DEV_HOST` is set. `src-tauri/**` stays out of Vite's
+  watcher.
+- **`fix_path_env::fix()` runs before the app starts** in `main.rs`; keep it.
+- **Rust crate name is `colima_manager_lib`**; npm package is
+  `colima-manager`.
+- **Use pnpm only.** Do not introduce npm/yarn scripts or lockfiles.
+- **Tauri capabilities are intentionally minimal** (`core:default`). Add new
+  permissions only when the feature genuinely needs them, and update the
+  capability file.
+- **The app starts hidden.** If you test via `pnpm tauri dev`, open the tray
+  menu and choose **Open App**.
+
+## Common task recipes
+
+### Add or change a Tauri command
+
+1. Add an `async fn` with `#[tauri::command]` in `src-tauri/src/lib.rs`. For
+   blocking CLI calls, use the existing `spawn_blocking` pattern.
+2. Add its name to `tauri::generate_handler![]`.
+3. Call it from the frontend using `invoke` from `@tauri-apps/api/core`.
+4. If it introduces data, add/update matching Rust and TypeScript types.
+5. Update [architecture.md](architecture.md) if the flow changes.
+6. Run the Rust checks and `pnpm build`; verify with `pnpm tauri dev`.
+
+### Change a Colima CLI call or option
+
+1. Check the installed CLI's help first (for example `colima start --help`).
+   Flags differ across versions; do not assume.
+2. Update the argument builder (`build_colima_command`, `colima_start`,
+   `colima_stop`) using separate `.arg(...)` calls.
+3. Validate optional string values the way the existing helpers do.
+4. Add or update a focused Rust unit test for the argument builder/parser if
+   one exists; if not, extract a small pure function so it can be tested.
+5. Run the Rust checks and [development.md](development.md#after-changing-code).
+
+### Change the status model
+
+1. Change the Rust `ColimaStatus` fields in `src-tauri/src/lib.rs`.
+2. Change the `ColimaStatus` interface at the top of `src/App.tsx`.
+3. Update every rendering branch and null fallback.
+4. Update the data-shape table in [architecture.md](architecture.md).
+5. Build and verify the actual UI states.
+
+### Add or change UI state
+
+1. Keep related state in `src/App.tsx` unless it clearly belongs in a reusable
+   component/hook.
+2. Keep loading, error, and empty states distinct in the render tree.
+3. Keep both light and dark CSS working (`prefers-color-scheme`).
+4. Verify with `pnpm tauri dev`; run `pnpm lint:check` and `pnpm build`.
+
+### Change tray or window lifecycle
+
+1. The relevant setup is in `src-tauri/src/lib.rs` (`run`, the tray builder,
+   `.on_window_event`, and the run callback).
+2. Keep the frontend and tray behavior consistent when both can trigger the
+   same state change.
+3. Verify the window still hides to the tray and can be reopened.
+4. Update [architecture.md](architecture.md).
+
+### Add a dependency, permission, or config key
+
+1. JS dependency: use `pnpm add`, commit `package.json` and
+   `pnpm-lock.yaml` when approved.
+2. Rust dependency: edit `src-tauri/Cargo.toml`; the lockfile updates through
+   Cargo.
+3. Tauri permission: edit `src-tauri/capabilities/default.json` and explain why
+   it is needed.
+4. App setting: edit `src-tauri/tauri.conf.json`; macOS metadata goes in
+   `src-tauri/Info.plist`.
+5. Update the matching documentation and run the full baseline in
+   [development.md](development.md#after-changing-code).
+
+## Guardrails
+
+- **Do not commit unless the user explicitly asks.** Do not stage files
+  implicitly, and never push.
+- **Never publish a release** or change a draft to public without explicit user
+  confirmation. Follow the `.skills/publish-release/` skill.
+- **Never commit `audit/`.** It exists only locally and is ignored by git. Do
+  not quote private review notes in public docs, commits, or PRs. If the folder
+  is present, update `audit/progress.md` as work on its items progresses, but
+  keep those notes untracked.
+- **Do not change VM state casually.** `colima start`, `colima stop`,
+  `colima delete`, and similar actions affect the user's real environment and
+  can take minutes. Only run them when the task calls for it.
+- **Do not commit generated output:** `dist/`, `src-tauri/target/`,
+  `src-tauri/gen/`, `node_modules/`.
+- **Stay scoped.** Do not rename or reformat unrelated files. If a refactor is
+  necessary, keep it separate from behavior changes where possible.
+- **Do not bypass the checks.** If a check fails, fix the cause or report the
+  blocker; do not disable lint rules or TypeScript checks.
+- **Ask when ambiguous.** Especially for destructive actions, new permissions,
+  release steps, or commits.
+
+## Done checklist
+
+Before handing work back:
+
+- [ ] The requested behaviour is implemented and tested in the real app when
+      runtime behaviour changed (`pnpm tauri dev`).
+- [ ] `pnpm verify` passes — the shared pipeline used by the pre-commit hook and
+      Dockerfile — plus any targeted checks in
+      [development.md](development.md#after-changing-code).
+- [ ] Tests were added or updated when logic changed (currently there is no
+      test suite; say so rather than claiming coverage).
+- [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules
+      or commands changed.
+- [ ] No generated files, secrets, or `audit/` contents are staged/committed.
+- [ ] If the work maps to an item in `audit/`, its status and notes in
+      `audit/progress.md` are updated.
+- [ ] Git status is reviewed and only intended files are changed. No commit or
+      push unless the user asked.
+
+## Keeping docs and progress current
+
+Documentation is part of the change, not a follow-up:
+
+- Architecture/command flow → [architecture.md](architecture.md).
+- Files, folders, placement rules → [project-structure.md](project-structure.md).
+- Commands, scripts, checks, tooling → [development.md](development.md).
+- Agent rules, workflows, or reproducibility → this file and
+  [`../AGENTS.md`](../AGENTS.md).
+- Private review status → `audit/progress.md` (local only; never tracked).

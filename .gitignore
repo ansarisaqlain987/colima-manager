@@ -8,6 +8,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+.pnpm-store/
 dist
 dist-ssr
 *.local
@@ -23,6 +24,7 @@ dist-ssr
 *.sln
 *.sw?
 
+# Local-only review notes: never commit this folder
 audit/
 
 # Rust build artifacts

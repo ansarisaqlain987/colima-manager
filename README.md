@@ -2,13 +2,16 @@
 
 A desktop application for managing [Colima](https://github.com/colima-dev/colima) built with Tauri 2, React 19, TypeScript, and Rust.
 
-> Before making any changes, read `AGENTS.md`. It is the single source of truth for repository conventions, skills, and workflow.
+> Before making any changes, read `AGENTS.md` for repository conventions and
+> workflow, then use the [developer documentation](docs/README.md) for
+> architecture, code placement, and development checks.
 
 ## Repo Overview
 
 - `src/` — React frontend. Entry point: `main.tsx`
 - `src-tauri/` — Rust backend and Tauri integration
 - `public/` — Static assets
+- `docs/` — Developer documentation: architecture, structure, development, and agent guide
 - `AGENTS.md` — Repository-specific guidance for skills and workflows
 
 ## Getting Started
@@ -18,6 +21,8 @@ A desktop application for managing [Colima](https://github.com/colima-dev/colima
 - [Node.js](https://nodejs.org/) with [pnpm](https://pnpm.io/)
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Xcode](https://developer.apple.com/xcode/) (macOS)
+- [Colima](https://github.com/colima-dev/colima#installation) (required for the app to manage a VM)
+- Docker (optional, for the containerized CI checks)
 
 ### Install
 
@@ -36,6 +41,7 @@ Use `pnpm` for all commands in this repository.
 - `pnpm build:macos` — Build a macOS DMG installer
 - `pnpm lint:check` — Check lint and formatting
 - `pnpm lint:fix` — Fix lint and formatting issues
+- See [docs/development.md](docs/development.md) for the full command reference and the checks to run after each type of change.
 
 ## Repository Notes
 
@@ -43,7 +49,12 @@ Use `pnpm` for all commands in this repository.
 - `src-tauri/**` is excluded from Vite file watching during `tauri dev`
 - `TAURI_DEV_HOST` can override the Tauri dev host
 - Rust crate name: `colima_manager_lib`
+- The app is a macOS menu-bar accessory app: it starts hidden with no Dock icon.
+  Use the tray menu's **Open App** item to show the window; closing the window
+  hides it again.
 
 ## Where to Look First
 
-Read `AGENTS.md` before doing anything else in this repository. It contains the repo-specific guidance for skills, conventions, and workflow.
+1. Read `AGENTS.md` for repository rules, skills, and workflow.
+2. Read [docs/README.md](docs/README.md) for how the app works, where code
+   belongs, and which checks to run after a change.

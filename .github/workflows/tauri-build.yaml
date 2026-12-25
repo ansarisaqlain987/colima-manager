@@ -1,10 +1,8 @@
 name: Tauri CI
 
+# Automatic CI is disabled while the self-hosted runner is unavailable.
+# Restore the push/pull_request triggers once the runner is working.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   workflow_dispatch:
 
 jobs:
