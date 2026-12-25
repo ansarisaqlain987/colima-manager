@@ -1,8 +1,10 @@
-use std::env;
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -10,33 +12,22 @@ use tauri::{
     AppHandle, Emitter, Manager, Wry,
 };
 
-#[derive(Debug, serde::Serialize)]
-pub struct ColimaStatus {
-    pub active: bool,
-    pub container_runtime: Option<String>,
-    pub cpu: Option<usize>,
-    pub memory: Option<String>,
-    pub disk: Option<String>,
-}
+mod cli;
 
-impl ColimaStatus {
-    fn inactive() -> Self {
-        Self {
-            active: false,
-            container_runtime: None,
-            cpu: None,
-            memory: None,
-            disk: None,
-        }
-    }
-}
+use cli::{
+    build_colima_command, build_start_flags, is_colima_missing_error, is_not_running_message,
+    parse_status_json, sanitize_string_arg, ColimaStartArgs, ColimaStatus, ColimaStopArgs,
+};
 
-#[derive(serde::Deserialize)]
-struct ColimaStatusJson {
-    runtime: Option<String>,
-    cpu: Option<i64>,
-    memory: Option<i64>,
-    disk: Option<i64>,
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const MAX_CAPTURE_LINES: usize = 400;
+const OPERATION_OUTPUT_EVENT: &str = "colima-operation-output";
+
+#[derive(Clone, serde::Serialize)]
+struct OperationOutputPayload {
+    action: &'static str,
+    stream: &'static str,
+    line: String,
 }
 
 #[derive(Clone, Default)]
@@ -71,206 +62,6 @@ struct TrayItems {
     status: MenuItem<Wry>,
 }
 
-fn resolve_colima_path() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("COLIMA_PATH") {
-        let path = PathBuf::from(path);
-        return if path.is_file() {
-            Ok(path)
-        } else {
-            Err(format!(
-                "COLIMA_PATH is set but does not point to a valid executable: {}",
-                path.display()
-            ))
-        };
-    }
-
-    let path_env =
-        env::var_os("PATH").ok_or_else(|| "PATH environment variable is not set.".to_string())?;
-
-    for dir in env::split_paths(&path_env) {
-        let candidate = dir.join("colima");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-
-    Err("Colima executable not found in PATH. Install Colima or set COLIMA_PATH.".to_string())
-}
-
-fn build_colima_command() -> Result<Command, String> {
-    Ok(Command::new(resolve_colima_path()?))
-}
-
-fn sanitize_string_arg(value: Option<String>) -> Option<String> {
-    value
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-
-    let (value, unit) = if bytes as f64 >= GIB {
-        (bytes as f64 / GIB, "GB")
-    } else if bytes as f64 >= MIB {
-        (bytes as f64 / MIB, "MB")
-    } else if bytes as f64 >= KIB {
-        (bytes as f64 / KIB, "KB")
-    } else {
-        return format!("{bytes} B");
-    };
-
-    let rounded = (value * 10.0).round() / 10.0;
-    if rounded.fract() == 0.0 {
-        format!("{rounded:.0} {unit}")
-    } else {
-        format!("{rounded:.1} {unit}")
-    }
-}
-
-fn parse_status_json(json: &str) -> Result<ColimaStatus, String> {
-    let parsed: ColimaStatusJson = serde_json::from_str(json)
-        .map_err(|error| format!("Could not parse Colima status: {error}"))?;
-
-    let cpu = parsed
-        .cpu
-        .and_then(|value| usize::try_from(value).ok())
-        .filter(|value| *value > 0);
-    let size = |value: Option<i64>| {
-        value
-            .and_then(|value| u64::try_from(value).ok())
-            .filter(|value| *value > 0)
-            .map(format_bytes)
-    };
-
-    Ok(ColimaStatus {
-        active: true,
-        container_runtime: sanitize_string_arg(parsed.runtime),
-        cpu,
-        memory: size(parsed.memory),
-        disk: size(parsed.disk),
-    })
-}
-
-fn is_not_running_message(stdout: &str, stderr: &str) -> bool {
-    format!("{stdout}\n{stderr}")
-        .to_lowercase()
-        .contains("is not running")
-}
-
-fn is_colima_missing_error(error: &str) -> bool {
-    let error = error.to_lowercase();
-    error.contains("colima executable not found")
-        || error.contains("colima is not installed")
-        || error.contains("colima_path")
-}
-
-fn validate_choice(
-    label: &str,
-    value: Option<String>,
-    allowed: &[&str],
-) -> Result<Option<String>, String> {
-    let Some(value) = sanitize_string_arg(value) else {
-        return Ok(None);
-    };
-
-    if allowed.contains(&value.as_str()) {
-        Ok(Some(value))
-    } else {
-        Err(format!(
-            "Invalid {label} \"{value}\". Expected one of: {}.",
-            allowed.join(", ")
-        ))
-    }
-}
-
-fn build_start_flags(options: ColimaStartArgs) -> Result<Vec<String>, String> {
-    let ColimaStartArgs {
-        profile,
-        cpu,
-        memory,
-        disk,
-        arch,
-        container_runtime,
-        mount_type,
-    } = options;
-    let mut flags = vec!["start".to_string()];
-
-    if let Some(profile) = sanitize_string_arg(profile) {
-        flags.push("--profile".to_string());
-        flags.push(profile);
-    }
-    if let Some(cpu) = cpu {
-        if !(1..=64).contains(&cpu) {
-            return Err("CPU must be between 1 and 64.".to_string());
-        }
-        flags.push("--cpus".to_string());
-        flags.push(cpu.to_string());
-    }
-    if let Some(memory) = memory {
-        if !memory.is_finite() || memory <= 0.0 || memory > 512.0 {
-            return Err("Memory must be greater than 0 and at most 512 GB.".to_string());
-        }
-        flags.push("--memory".to_string());
-        flags.push(memory.to_string());
-    }
-    if let Some(disk) = disk {
-        if !(1..=8192).contains(&disk) {
-            return Err("Disk must be between 1 and 8192 GB.".to_string());
-        }
-        flags.push("--disk".to_string());
-        flags.push(disk.to_string());
-    }
-    if let Some(arch) = validate_choice("architecture", arch, &["aarch64", "x86_64"])? {
-        flags.push("--arch".to_string());
-        flags.push(arch);
-    }
-    if let Some(runtime) = validate_choice(
-        "runtime",
-        container_runtime,
-        &["docker", "containerd", "incus"],
-    )? {
-        flags.push("--runtime".to_string());
-        flags.push(runtime);
-    }
-    if let Some(mount_type) =
-        validate_choice("mount type", mount_type, &["sshfs", "9p", "virtiofs"])?
-    {
-        flags.push("--mount-type".to_string());
-        flags.push(mount_type);
-    }
-
-    Ok(flags)
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-struct ColimaStartArgs {
-    #[serde(default)]
-    profile: Option<String>,
-    #[serde(default)]
-    cpu: Option<usize>,
-    #[serde(default)]
-    memory: Option<f64>,
-    #[serde(default)]
-    disk: Option<u32>,
-    #[serde(default)]
-    arch: Option<String>,
-    #[serde(default)]
-    container_runtime: Option<String>,
-    #[serde(default)]
-    mount_type: Option<String>,
-}
-
-#[derive(Default, serde::Deserialize)]
-struct ColimaStopArgs {
-    #[serde(default)]
-    profile: Option<String>,
-}
-
 #[tauri::command]
 async fn get_colima_status() -> Result<ColimaStatus, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -294,16 +85,12 @@ async fn get_colima_status() -> Result<ColimaStatus, String> {
                 return Ok(ColimaStatus::inactive());
             }
 
-            let detail = if !stderr.trim().is_empty() {
-                stderr.trim()
-            } else {
-                stdout.trim()
-            };
-            return Err(if detail.is_empty() {
-                format!("Failed to read Colima status ({})", output.status)
-            } else {
-                detail.to_string()
-            });
+            return Err(format_command_failure(
+                "status",
+                output.status.code(),
+                &stdout,
+                &stderr,
+            ));
         }
 
         parse_status_json(&stdout)
@@ -312,17 +99,208 @@ async fn get_colima_status() -> Result<ColimaStatus, String> {
     .map_err(|e| format!("Failed to run get_colima_status: {}", e))?
 }
 
-fn run_blocking_command(mut cmd: Command) -> Result<(), String> {
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to execute colima command: {}", e))?;
+fn append_command_output(message: &mut String, stdout: &str, stderr: &str) {
+    let stdout = stdout.trim();
+    let stderr = stderr.trim();
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(stderr.trim().to_string());
+    if !stdout.is_empty() {
+        message.push_str("\nstdout:\n");
+        message.push_str(stdout);
+    }
+    if !stderr.is_empty() {
+        message.push_str("\nstderr:\n");
+        message.push_str(stderr);
+    }
+}
+
+fn format_command_failure(
+    action: &str,
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let mut message = match exit_code {
+        Some(code) => format!("Colima {action} failed with exit code {code}."),
+        None => format!("Colima {action} failed."),
+    };
+    append_command_output(&mut message, stdout, stderr);
+    message
+}
+
+fn format_command_timeout(action: &str, timeout: Duration, stdout: &str, stderr: &str) -> String {
+    let seconds = timeout.as_secs_f64().ceil() as u64;
+    let duration = if seconds >= 60 {
+        let minutes = seconds / 60;
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    } else {
+        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+    };
+    let mut message = format!("Colima {action} timed out after {duration}.");
+    append_command_output(&mut message, stdout, stderr);
+    message
+}
+
+fn push_captured_line(lines: &mut Vec<String>, line: String) {
+    if lines.len() == MAX_CAPTURE_LINES {
+        lines.remove(0);
+    }
+    lines.push(line);
+}
+
+fn record_operation_line<F>(
+    stdout_lines: &mut Vec<String>,
+    stderr_lines: &mut Vec<String>,
+    action: &'static str,
+    is_stderr: bool,
+    line: String,
+    emit: &mut F,
+) where
+    F: FnMut(OperationOutputPayload),
+{
+    if is_stderr {
+        push_captured_line(stderr_lines, line.clone());
+    } else {
+        push_captured_line(stdout_lines, line.clone());
     }
 
-    Ok(())
+    emit(OperationOutputPayload {
+        action,
+        stream: if is_stderr { "stderr" } else { "stdout" },
+        line,
+    });
+}
+
+fn run_operation_command(
+    cmd: Command,
+    action: &'static str,
+    app: &AppHandle,
+) -> Result<(), String> {
+    run_operation_command_with_timeout(cmd, action, OPERATION_TIMEOUT, |payload| {
+        let _ = app.emit(OPERATION_OUTPUT_EVENT, payload);
+    })
+}
+
+fn run_operation_command_with_timeout<F>(
+    mut cmd: Command,
+    action: &'static str,
+    timeout: Duration,
+    mut emit: F,
+) -> Result<(), String>
+where
+    F: FnMut(OperationOutputPayload),
+{
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|error| format!("Failed to execute colima {action}: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Colima stdout was not captured.".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Colima stderr was not captured.".to_string())?;
+
+    let (sender, receiver) = mpsc::channel::<(bool, String)>();
+
+    let stdout_sender = sender.clone();
+    let stdout_handle = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            match line {
+                Ok(line) if !line.trim().is_empty() => {
+                    if stdout_sender.send((false, line)).is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    });
+
+    let stderr_sender = sender.clone();
+    let stderr_handle = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            match line {
+                Ok(line) if !line.trim().is_empty() => {
+                    if stderr_sender.send((true, line)).is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    drop(sender);
+
+    let mut stdout_lines = Vec::new();
+    let mut stderr_lines = Vec::new();
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+
+    loop {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            break;
+        }
+
+        match receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok((is_stderr, line)) => record_operation_line(
+                &mut stdout_lines,
+                &mut stderr_lines,
+                action,
+                is_stderr,
+                line,
+                &mut emit,
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    if timed_out {
+        let _ = child.wait();
+        let _ = stdout_handle.join();
+        let _ = stderr_handle.join();
+
+        for (is_stderr, line) in receiver.try_iter() {
+            record_operation_line(
+                &mut stdout_lines,
+                &mut stderr_lines,
+                action,
+                is_stderr,
+                line,
+                &mut emit,
+            );
+        }
+
+        return Err(format_command_timeout(
+            action,
+            timeout,
+            &stdout_lines.join("\n"),
+            &stderr_lines.join("\n"),
+        ));
+    }
+
+    let status = child
+        .wait()
+        .map_err(|error| format!("Failed to wait for colima {action}: {error}"))?;
+    let _ = stdout_handle.join();
+    let _ = stderr_handle.join();
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format_command_failure(
+            action,
+            status.code(),
+            &stdout_lines.join("\n"),
+            &stderr_lines.join("\n"),
+        ))
+    }
 }
 
 fn apply_tray_status(items: &TrayItems, status: &ColimaStatus) {
@@ -386,6 +364,7 @@ fn report_tray_error(app: &AppHandle, error: &str) {
 async fn start_colima_operation(
     args: Option<ColimaStartArgs>,
     state: &OperationState,
+    app: &AppHandle,
 ) -> Result<(), String> {
     let flags = build_start_flags(args.unwrap_or_default())?;
     let _guard = state.begin()?;
@@ -393,9 +372,12 @@ async fn start_colima_operation(
     let mut cmd = build_colima_command()?;
     cmd.args(flags);
 
-    tauri::async_runtime::spawn_blocking(move || run_blocking_command(cmd))
-        .await
-        .map_err(|e| format!("Failed to run colima start: {}", e))??;
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        run_operation_command(cmd, "start", &app_for_task)
+    })
+    .await
+    .map_err(|e| format!("Failed to run colima start: {}", e))??;
 
     Ok(())
 }
@@ -403,6 +385,7 @@ async fn start_colima_operation(
 async fn stop_colima_operation(
     args: Option<ColimaStopArgs>,
     state: &OperationState,
+    app: &AppHandle,
 ) -> Result<(), String> {
     let args = args.unwrap_or_default();
     let profile = sanitize_string_arg(args.profile);
@@ -415,7 +398,8 @@ async fn stop_colima_operation(
         cmd.arg("--profile").arg(profile);
     }
 
-    tauri::async_runtime::spawn_blocking(move || run_blocking_command(cmd))
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || run_operation_command(cmd, "stop", &app_for_task))
         .await
         .map_err(|e| format!("Failed to run colima stop: {}", e))??;
 
@@ -428,7 +412,7 @@ async fn colima_start(
     state: tauri::State<'_, OperationState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let result = start_colima_operation(args, state.inner()).await;
+    let result = start_colima_operation(args, state.inner(), &app).await;
 
     if result.is_ok() {
         let _ = app.emit("colima-status-changed", ());
@@ -444,7 +428,7 @@ async fn colima_stop(
     state: tauri::State<'_, OperationState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let result = stop_colima_operation(args, state.inner()).await;
+    let result = stop_colima_operation(args, state.inner(), &app).await;
 
     if result.is_ok() {
         let _ = app.emit("colima-status-changed", ());
@@ -549,9 +533,9 @@ pub fn run() {
                                         });
 
                                         let result = if current.active {
-                                            stop_colima_operation(None, &state).await
+                                            stop_colima_operation(None, &state, &app_handle).await
                                         } else {
-                                            start_colima_operation(None, &state).await
+                                            start_colima_operation(None, &state, &app_handle).await
                                         };
 
                                         match result {
@@ -615,6 +599,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::format_bytes;
 
     #[test]
     fn parses_running_status_json() {
@@ -792,6 +777,105 @@ mod tests {
         assert!(state.begin().is_err());
         drop(guard);
         assert!(state.begin().is_ok());
+    }
+
+    #[test]
+    fn failure_message_includes_exit_code_and_both_streams() {
+        let message = format_command_failure(
+            "start",
+            Some(1),
+            "provisioning runtime\n",
+            "fatal: could not start\n",
+        );
+
+        assert!(message.starts_with("Colima start failed with exit code 1."));
+        assert!(message.contains("stdout:\nprovisioning runtime"));
+        assert!(message.contains("stderr:\nfatal: could not start"));
+    }
+
+    #[test]
+    fn failure_message_has_a_fallback_when_streams_are_empty() {
+        assert_eq!(
+            format_command_failure("stop", Some(2), "", "  "),
+            "Colima stop failed with exit code 2."
+        );
+        assert_eq!(
+            format_command_failure("stop", None, "", ""),
+            "Colima stop failed."
+        );
+    }
+
+    #[test]
+    fn timeout_message_keeps_partial_output() {
+        let message =
+            format_command_timeout("start", OPERATION_TIMEOUT, "pulling image", "still working");
+
+        assert!(message.starts_with("Colima start timed out after 30 minutes."));
+        assert!(message.contains("stdout:\npulling image"));
+        assert!(message.contains("stderr:\nstill working"));
+    }
+
+    #[test]
+    fn streams_child_stdout_and_stderr_as_payloads() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            r#"printf 'line one\nline two\n'; printf 'warning\n' >&2"#,
+        ]);
+        let mut payloads = Vec::new();
+
+        run_operation_command_with_timeout(command, "start", Duration::from_secs(5), |payload| {
+            payloads.push(payload)
+        })
+        .expect("child should exit successfully");
+
+        let stdout: Vec<&str> = payloads
+            .iter()
+            .filter(|payload| payload.stream == "stdout")
+            .map(|payload| payload.line.as_str())
+            .collect();
+        let stderr: Vec<&str> = payloads
+            .iter()
+            .filter(|payload| payload.stream == "stderr")
+            .map(|payload| payload.line.as_str())
+            .collect();
+
+        assert_eq!(stdout, vec!["line one", "line two"]);
+        assert_eq!(stderr, vec!["warning"]);
+        assert!(payloads.iter().all(|payload| payload.action == "start"));
+    }
+
+    #[test]
+    fn runner_failure_keeps_exit_code_and_both_streams() {
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"printf 'out\n'; printf 'err\n' >&2; exit 3"#]);
+
+        let error =
+            run_operation_command_with_timeout(command, "stop", Duration::from_secs(5), |_| {})
+                .unwrap_err();
+
+        assert!(error.starts_with("Colima stop failed with exit code 3."));
+        assert!(error.contains("stdout:\nout"));
+        assert!(error.contains("stderr:\nerr"));
+    }
+
+    #[test]
+    fn runner_times_out_and_keeps_partial_output() {
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"printf 'partial\n'; exec sleep 5"#]);
+        let started = Instant::now();
+
+        let error = run_operation_command_with_timeout(
+            command,
+            "start",
+            Duration::from_millis(500),
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert!(error.starts_with("Colima start timed out after 1 second."));
+        assert!(error.contains("stdout:\npartial"));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

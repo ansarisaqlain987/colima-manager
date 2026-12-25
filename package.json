@@ -2,6 +2,7 @@
   "name": "colima-manager",
   "private": true,
   "version": "0.1.0",
+  "description": "A macOS menu-bar app for managing a local Colima VM",
   "type": "module",
   "scripts": {
     "dev": "vite",

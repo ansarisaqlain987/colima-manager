@@ -1,6 +1,6 @@
 # Architecture
 
-**Snapshot:** 2026-12-25, based on `main` @ `01d9233`.
+**Snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
 
 This document describes how the application is wired at this snapshot. Update
 it whenever a command, data flow, lifecycle rule, or security boundary changes.
@@ -19,17 +19,18 @@ There is no HTTP API, database, or remote service. All application state lives
 in React state or the Colima CLI's own state.
 
 ```text
-React UI (App.tsx)
+React UI (App.tsx, useColima hook)
    │  invoke("get_colima_status")
    │  invoke("colima_start" | "colima_stop")
    ▼
-Tauri commands in src-tauri/src/lib.rs
+Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs)
    │  spawn_blocking(Command::new(resolved colima))
    ▼
 colima status --json / colima start / colima stop
    │  stdout + stderr
    ▼
 Rust structs / Result<_, String> ──► React status state / action error banner
+colima-operation-output events ──► React activity log
 ```
 
 The tray menu is built in Rust. Its **Start/Stop Colima** item can call the
@@ -92,6 +93,7 @@ the entry point.
 | `operation: 'start' \| 'stop' \| null` | The operation/refresh sequence currently in flight. Every action and refresh control is disabled while it is non-null.                                      |
 | `actionError: string \| null`          | Persistent error from the latest start/stop action or tray error event. It is cleared by Dismiss or when the next action starts, never by a status refresh. |
 | `lastChecked: Date \| null`            | Time of the most recent completed status request, shown in the footer.                                                                                      |
+| `operationLog: string[]`               | Last 400 stdout/stderr lines received from `colima-operation-output`, cleared at the next action.                                                           |
 | `requestVersion` / `actionInFlight`    | Refs used to drop stale status responses and reject a second action before React has rendered the busy state.                                               |
 
 `refreshStatus()` invokes `get_colima_status` with a request number. On success
@@ -107,7 +109,8 @@ responses, sets `operation`, and invokes `` `colima_${action}` ``. The start
 command receives `ColimaStartArgs` when the options form has values. The
 operation finishes only after `refreshStatus()` completes; then the busy
 state is cleared. The hook also listens for `colima-error` (shown in the
-action alert and followed by a refresh).
+action alert and followed by a refresh) and `colima-operation-output` (appended
+to the capped activity log).
 
 ### Rendering
 
@@ -125,6 +128,12 @@ action alert and followed by a refresh).
   are not shown, and the card shows the error detail with a **Retry** button.
 - A single refresh icon sits in the card header and is disabled while an
   operation runs; the footer shows the last-checked time.
+- When output has been received, a collapsible **Activity log** shows the
+  line count and a **Copy log** button. The log is cleared when the next window
+  action starts.
+- Loading and status labels are `role="status"` live regions; decorative
+  glyphs/spinners are `aria-hidden="true"`. `App.css` has `:focus-visible`
+  outlines, a narrow-width layout, and a `prefers-reduced-motion` rule.
 - The welcome card explains the menu-bar behaviour, links to the Colima
   installation guide, and stays dismissed via local storage.
 
@@ -134,7 +143,8 @@ spawns processes, opens sockets, or reads files itself.
 ## Backend commands
 
 [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) defines the commands and
-registers them with `tauri::generate_handler![...]`.
+registers them with `tauri::generate_handler![...]`. Pure CLI helpers and their
+data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs).
 
 | Command              | Arguments                  | What it runs                            | Returns                        |
 | -------------------- | -------------------------- | --------------------------------------- | ------------------------------ |
@@ -145,8 +155,10 @@ registers them with `tauri::generate_handler![...]`.
 
 The three Colima commands are `async` and hand blocking process work to
 `tauri::async_runtime::spawn_blocking`, so the Tauri event loop is not blocked
-while Colima runs. `open_install_guide` is synchronous and launches the
-hard-coded documentation URL.
+while Colima runs. Start and stop stream stdout/stderr lines through
+`colima-operation-output` events (`{ action, stream, line }`).
+`open_install_guide` is synchronous and launches the hard-coded documentation
+URL.
 
 ### Status flow
 
@@ -159,8 +171,10 @@ hard-coded documentation URL.
    contains the known `is not running` message. The command then returns
    `ColimaStatus { active: false, ... }`.
 4. Any other failure, invalid JSON, or missing status JSON is returned as an
-   error and presented as an unavailable state in the UI. Missing or zero
-   optional resource fields remain `None` and render as `—`.
+   error and presented as an unavailable state in the UI. Status failures use
+   the shared failure formatter, so they include the exit code (when available)
+   and labeled stdout/stderr. Missing or zero optional resource fields remain
+   `None` and render as `—`.
 
 The serialized Rust field names are already snake_case, which is why the
 frontend uses the same names. See [Data shapes](#data-shapes).
@@ -184,8 +198,16 @@ spawning: CPU 1–64, memory greater than 0 and at most 512 GB, disk 1–8192 GB
 arch one of `aarch64` or `x86_64`, runtime one of `docker`, `containerd`, or
 `incus`, and mount type one of `sshfs`, `9p`, or `virtiofs`. `colima_stop`
 accepts only an optional `profile`, passed as `--profile`. Both operations use
-`run_blocking_command` and share the `OperationState` guard; a second
-concurrent operation is rejected.
+the timeout-aware `run_operation_command` and share the `OperationState`
+guard; a second concurrent operation is rejected.
+
+`run_operation_command` reads stdout and stderr line by line on reader threads,
+emits each non-empty line as a `colima-operation-output` event, and keeps the
+last 400 captured lines per stream for an error message. A non-zero exit
+returns `Colima <action> failed with exit code N.` plus trimmed, labeled
+`stdout:` and `stderr:` sections. If both streams are empty the message still
+contains the exit status. An operation that exceeds 30 minutes is killed and
+returns a timeout message with whatever partial output was captured.
 
 The UI exposes all start options (including profile); the tray uses Colima
 defaults, and Stop still targets the default profile.
@@ -218,8 +240,10 @@ The TypeScript interface in `src/lib/colima.ts` is hand-written. When changing
 the Rust struct, change the TS interface and every field use in the same edit.
 Both sides are checked against the shared
 `src/fixtures/colima-status.json`: a Rust serialization test and a TypeScript
-key-contract test consume the same fixture. All command failures are currently
-plain strings, not structured error objects.
+key-contract test consume the same fixture. All command failures are plain
+strings, now formatted with exit code and labeled stdout/stderr by
+`format_command_failure`/`format_command_timeout`; they are not structured
+error objects.
 
 ## Tray and window behavior
 
@@ -238,6 +262,8 @@ plain strings, not structured error objects.
 - The window refreshes status on mount, manual refresh, focus/visibility,
   every 10 seconds while visible, after every action, and on
   `colima-status-changed`.
+- Start/stop output is streamed through `colima-operation-output`; the window
+  activity log is capped at 400 lines and can be copied for a failure report.
 
 ## Security and capabilities
 

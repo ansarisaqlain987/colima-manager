@@ -69,6 +69,25 @@ describe('status rendering', () => {
     expect(screen.getByText('8 GB')).toBeInTheDocument();
     expect(screen.getByText('100 GB')).toBeInTheDocument();
     expect(api.invoke).toHaveBeenCalledWith('get_colima_status');
+    expect(screen.getAllByRole('button', { name: 'Refresh status' })).toHaveLength(1);
+  });
+
+  it('announces loading and the current status with a live region', async () => {
+    let resolveStatus!: (_status: ColimaStatus) => void;
+    api.invoke.mockImplementationOnce(
+      () =>
+        new Promise<ColimaStatus>((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+    render(<App />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Checking Colima status...');
+    await act(async () => {
+      resolveStatus(STOPPED);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Stopped'));
   });
 
   it('shows Unavailable and no Start button when the status call fails', async () => {
@@ -229,6 +248,37 @@ describe('refresh behavior', () => {
     emit('colima-error', 'Start failed from the tray');
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Start failed from the tray');
+  });
+
+  it('collects streamed operation output and copies it', async () => {
+    api.invoke.mockResolvedValueOnce(STOPPED);
+    render(<App />);
+    await screen.findByText('Stopped');
+    await waitFor(() => expect(listeners.has('colima-operation-output')).toBe(true));
+
+    emit('colima-operation-output', {
+      action: 'start',
+      stream: 'stdout',
+      line: 'Provisioning VM',
+    });
+    emit('colima-operation-output', {
+      action: 'start',
+      stream: 'stderr',
+      line: 'warning: low disk',
+    });
+
+    expect(await screen.findByText('Activity log (2 lines)')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Activity log (2 lines)'));
+    expect(screen.getByText(/Provisioning VM/)).toBeInTheDocument();
+    expect(screen.getByText(/stderr: warning: low disk/)).toBeInTheDocument();
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy log' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Provisioning VM\nstderr: warning: low disk'));
   });
 });
 

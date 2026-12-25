@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-25, based on `main` @ `01d9233`.
+**Snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -153,15 +153,16 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 At this snapshot:
 
 - Rust unit tests in `src-tauri/src/lib.rs` cover status JSON parsing and
-  formatting, error classification, start-argument validation, the operation
-  guard, and the shared status fixture. Run them with
+  formatting, error classification, start-argument validation, failure and
+  timeout message formatting, the operation guard, subprocess stream capture
+  and timeout handling, and the shared status fixture. Run them with
   `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
 - Frontend tests use Vitest and React Testing Library:
   `src/App.test.tsx` covers the status/action UI, auto-refresh, tray errors,
-  onboarding, and start options; `src/lib/colima.test.ts` covers option
-  parsing and the type-key contract. `vitest.config.ts` uses jsdom and
-  `src/test/setup.ts` registers the DOM matchers. Run `pnpm test` or
-  `pnpm test:watch`.
+  onboarding, start options, live regions, and the streamed activity log;
+  `src/lib/colima.test.ts` covers option parsing and the type-key contract.
+  `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
+  matchers. Run `pnpm test` or `pnpm test:watch`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
   Rust serialization test and the TypeScript key test both read it.
 - Both suites are part of `pnpm verify`, so the Dockerfile/CI and pre-commit
@@ -182,14 +183,16 @@ When changing runtime behaviour, verify in `pnpm tauri dev`:
    detail values.
 3. Start options accept values and validation errors are visible.
 4. Start and Stop keep controls disabled until the post-action refresh
-   completes, then show the refreshed state.
-5. A failure is persistent and dismissible; a missing CLI shows Unavailable
-   with the installation guide.
+   completes, then show the refreshed state. Start/stop output appears in the
+   Activity log and **Copy log** works.
+5. A failure is persistent and dismissible and includes exit/stream detail; a
+   missing CLI shows Unavailable with the installation guide.
 6. Window focus, visibility, the 10-second poll, and tray actions keep the
    window and tray in sync; tray failures bring the window forward with the
    error.
 7. Closing the window hides it; the tray remains available.
-8. Light and dark app appearances remain readable.
+8. Light and dark appearances remain readable; a narrow window does not
+   overflow, and reduced-motion preferences disable the animations.
 
 `colima start`, `colima stop`, and related actions change local VM state and can
 take minutes. Do not run them as part of an automated or casual test unless

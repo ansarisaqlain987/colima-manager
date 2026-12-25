@@ -1,6 +1,6 @@
 # Project structure and code placement
 
-**Snapshot:** 2026-12-25, based on `main` @ `01d9233`.
+**Snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
 
 ## Directory tree (tracked files)
 
@@ -12,9 +12,8 @@
 ├── .husky/pre-commit          # Pre-commit hooks
 ├── .skills/                   # Repository agent skills (commit, PR, release)
 ├── docs/                      # This developer documentation
-├── public/                    # Static assets served at the site root
+├── public/favicon.svg          # Product favicon served at the site root
 ├── src/                       # React frontend
-│   ├── assets/
 │   ├── fixtures/colima-status.json
 │   ├── hooks/useColima.ts
 │   ├── lib/colima.ts
@@ -29,6 +28,7 @@
 │   ├── capabilities/default.json
 │   ├── icons/
 │   ├── src/
+│   │   ├── cli.rs
 │   │   ├── lib.rs
 │   │   └── main.rs
 │   ├── build.rs
@@ -64,9 +64,10 @@
 | `src/App.test.tsx`, `src/lib/colima.test.ts`            | Vitest/React Testing Library coverage for UI state, refresh behavior, onboarding, and option parsing.             |
 | `src/test/setup.ts`, `src/fixtures/colima-status.json`  | DOM matcher setup and the shared Rust/TypeScript status contract fixture.                                         |
 | `src/App.css`                                           | All component styles and light/dark colour rules.                                                                 |
-| `src/assets/`, `public/`                                | Frontend static assets; `index.html` currently points its favicon at `/vite.svg`.                                 |
+| `public/favicon.svg`                                    | Product favicon referenced by `index.html`.                                                                       |
 | `src-tauri/src/main.rs`                                 | Native entry: `fix_path_env::fix()`, then calls the library. Keep it a tiny bootstrap.                            |
-| `src-tauri/src/lib.rs`                                  | Everything backend today: Tauri builder, commands, operation guard, status/argument helpers, tray, window events. |
+| `src-tauri/src/cli.rs`                                  | Pure Colima helpers: status parsing/formatting, executable lookup, argument validation/builders, and option DTOs. |
+| `src-tauri/src/lib.rs`                                  | Tauri builder, commands, operation guard and runner, tray, and window events.                                     |
 | `src-tauri/tauri.conf.json`                             | App identity, window config, CSP, dev/build hooks, bundle targets/icons.                                          |
 | `src-tauri/capabilities/default.json`                   | Tauri permissions for the `main` window (`core:default`).                                                         |
 | `src-tauri/Info.plist`                                  | macOS bundle metadata; sets `LSUIElement` so the app has no Dock icon.                                            |
@@ -100,28 +101,32 @@ These are ignored and must not be committed:
 Use the smallest place that matches the change. Keep a change focused; do not
 mix a refactor with a behaviour change unless the task needs it.
 
-| If you are changing…                      | Put it in…                                                                     | Also update…                                                            |
-| ----------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| A Tauri command or backend logic          | `src-tauri/src/lib.rs`                                                         | `tauri::generate_handler![]` and [architecture.md](architecture.md)     |
-| A React component, state, or UI text      | `src/App.tsx` (or a new file under `src/`, see below)                          | styles and affected docs                                                |
-| Styling                                   | `src/App.css` (or CSS imported by a new component)                             | —                                                                       |
-| A new frontend asset                      | `src/assets/` for imported assets; `public/` for files served by absolute path | any references                                                          |
-| Window, CSP, title, size, bundle settings | `src-tauri/tauri.conf.json`                                                    | [architecture.md](architecture.md)                                      |
-| Tauri permissions                         | `src-tauri/capabilities/default.json`                                          | [architecture.md](architecture.md)                                      |
-| macOS bundle metadata                     | `src-tauri/Info.plist`                                                         | [architecture.md](architecture.md)                                      |
-| A Rust dependency                         | `src-tauri/Cargo.toml`; commit the updated `Cargo.lock`                        | checks in [development.md](development.md)                              |
-| A JS dependency                           | `package.json` + `pnpm-lock.yaml` (`pnpm add …`)                               | checks in [development.md](development.md)                              |
-| A script/tool/check                       | `package.json` scripts or the relevant config file                             | [development.md](development.md) and `AGENTS.md` if agents are affected |
-| CI or release automation                  | `.github/workflows/` (and `Dockerfile` for the verification image)             | [development.md](development.md)                                        |
-| Repository skill/workflow rules           | `.skills/<skill-name>/`                                                        | `AGENTS.md` if setup/commands change                                    |
-| Tracked developer documentation           | `docs/`                                                                        | —                                                                       |
-| Private review notes/progress             | `audit/` only (ignored, local)                                                 | `audit/progress.md`                                                     |
+| If you are changing…                      | Put it in…                                                                               | Also update…                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| A Tauri command or orchestration          | `src-tauri/src/lib.rs`                                                                   | `tauri::generate_handler![]` and [architecture.md](architecture.md)     |
+| Pure Colima parsing, validation, or flags | `src-tauri/src/cli.rs`                                                                   | unit tests and [architecture.md](architecture.md)                       |
+| A React component, state, or UI text      | `src/App.tsx` (or a new file under `src/`, see below)                                    | styles and affected docs                                                |
+| Styling                                   | `src/App.css` (or CSS imported by a new component)                                       | —                                                                       |
+| A new frontend asset                      | `public/` for files served by absolute path; `src/assets/` for imported assets if needed | any references                                                          |
+| Window, CSP, title, size, bundle settings | `src-tauri/tauri.conf.json`                                                              | [architecture.md](architecture.md)                                      |
+| Tauri permissions                         | `src-tauri/capabilities/default.json`                                                    | [architecture.md](architecture.md)                                      |
+| macOS bundle metadata                     | `src-tauri/Info.plist`                                                                   | [architecture.md](architecture.md)                                      |
+| A Rust dependency                         | `src-tauri/Cargo.toml`; commit the updated `Cargo.lock`                                  | checks in [development.md](development.md)                              |
+| A JS dependency                           | `package.json` + `pnpm-lock.yaml` (`pnpm add …`)                                         | checks in [development.md](development.md)                              |
+| A script/tool/check                       | `package.json` scripts or the relevant config file                                       | [development.md](development.md) and `AGENTS.md` if agents are affected |
+| CI or release automation                  | `.github/workflows/` (and `Dockerfile` for the verification image)                       | [development.md](development.md)                                        |
+| Repository skill/workflow rules           | `.skills/<skill-name>/`                                                                  | `AGENTS.md` if setup/commands change                                    |
+| Tracked developer documentation           | `docs/`                                                                                  | —                                                                       |
+| Private review notes/progress             | `audit/` only (ignored, local)                                                           | `audit/progress.md`                                                     |
 
 ### Backend placement rules
 
 - Add `#[tauri::command]` functions to `src-tauri/src/lib.rs` today, and
   register every one in `tauri::generate_handler![]`. An unregistered command
   cannot be invoked from the frontend.
+- Keep pure status parsing, executable lookup, argument validation, and start
+  flag building in `src-tauri/src/cli.rs`; command orchestration, the operation
+  runner, tray, and window lifecycle stay in `lib.rs`.
 - Any blocking CLI work belongs inside `spawn_blocking` (follow the existing
   async command pattern). Do not block the Tauri event loop.
 - Build `Command` arguments individually (`cmd.arg("--flag").arg(value)`), never
@@ -133,11 +138,10 @@ mix a refactor with a behaviour change unless the task needs it.
   `src/lib/colima.ts` (currently `ColimaStatus`) and the shared fixture used by
   both contract tests.
 
-If `lib.rs` grows enough to justify splitting it, introduce focused modules
-under `src-tauri/src/` (for example `colima.rs` for CLI/parse helpers,
-`commands.rs` for Tauri commands, `tray.rs` for tray setup), re-export what
-`run()` needs, and update this document in the same change. There are no such
-modules yet; do not describe them as existing.
+`src-tauri/src/cli.rs` holds the pure Colima parsing/argument layer. If
+`lib.rs` grows further, introduce focused sibling modules (for example
+`commands.rs` or `tray.rs`), re-export what `run()` needs, and update this
+document in the same change.
 
 ### Frontend placement rules
 

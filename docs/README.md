@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-25, based on `main` @ `01d9233`.
+**Documentation snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
 
 ## Read in this order
 
