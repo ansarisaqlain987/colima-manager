@@ -12,7 +12,7 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `01d9233` (2026-12-25). Trust the code if
+The docs describe the code based on `main` @ `b4eba9b` (2026-12-25). Trust the code if
 it differs, then fix the docs in the same change.
 
 ## Mental model
@@ -20,11 +20,15 @@ it differs, then fix the docs in the same change.
 - React 19 + TypeScript UI in `src/App.tsx` (styles in `src/App.css`). The
   `useColima` hook owns status/action state; shared types and form parsing live
   in `src/lib/colima.ts`.
-- Tauri 2 + Rust host in `src-tauri/src/lib.rs`; `main.rs` is only bootstrap.
+- Tauri 2 + Rust host in `src-tauri/src/lib.rs` (pure CLI helpers in
+  `src-tauri/src/cli.rs`); `main.rs` is only bootstrap.
 - Four registered commands: `get_colima_status`, `colima_start`, `colima_stop`,
   and `open_install_guide`.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem itself.
+- Start/stop output is streamed as `colima-operation-output` events into the
+  window's Activity log. Failures include exit status and both streams; a
+  30-minute timeout kills a stuck operation.
 - The app is a macOS menu-bar accessory app: first launch shows the window;
   later launches start hidden and use the tray menu. Window close hides.
 - Both frontend and backend rely on a shared shape:
@@ -73,9 +77,10 @@ it differs, then fix the docs in the same change.
 
 1. Check the installed CLI's help first (for example `colima start --help`).
    Flags differ across versions; do not assume.
-2. Update the argument builder (`build_start_flags`,
-   `start_colima_operation`, `stop_colima_operation`) using separate `.arg(...)`
-   calls.
+2. Update the pure argument builder in `src-tauri/src/cli.rs`
+   (`build_start_flags`) and the shared runner in `lib.rs`
+   (`start_colima_operation` / `stop_colima_operation`) using separate
+   `.arg(...)` calls.
 3. Validate option values in the pure builder; the UI must pass only supported
    choices and the backend rejects invalid bounds/values.
 4. Add or update focused Rust unit tests for the argument builder/parser.
@@ -83,7 +88,7 @@ it differs, then fix the docs in the same change.
 
 ### Change the status model
 
-1. Change the Rust `ColimaStatus` fields in `src-tauri/src/lib.rs`.
+1. Change the Rust `ColimaStatus` fields in `src-tauri/src/cli.rs`.
 2. Change the `ColimaStatus` interface in `src/lib/colima.ts` and the shared
    `src/fixtures/colima-status.json` fixture.
 3. Update every rendering branch and null fallback.
@@ -96,7 +101,9 @@ it differs, then fix the docs in the same change.
 1. Put data/command state and effects in `src/hooks/useColima.ts`; keep small
    view-only state in `src/App.tsx`. Share types in `src/lib/colima.ts`.
 2. Keep loading, error, and empty states distinct in the render tree.
-3. Keep both light and dark CSS working (`prefers-color-scheme`).
+3. Keep both light and dark CSS working (`prefers-color-scheme`); preserve
+   live regions, focus-visible outlines, narrow-width rules, and reduced-motion
+   handling.
 4. Add or update Vitest coverage in `src/App.test.tsx` / `src/lib/colima.test.ts`,
    then run `pnpm lint:check`, `pnpm test`, and `pnpm build`.
 
@@ -105,8 +112,8 @@ it differs, then fix the docs in the same change.
 1. The relevant setup is in `src-tauri/src/lib.rs` (`run`, `OperationState`,
    stored `TrayItems`, the tray builder, and `.on_window_event`).
 2. Keep the frontend and tray behavior consistent when both can trigger the
-   same state change; use the `colima-status-changed` and `colima-error`
-   events rather than duplicating state logic.
+   same state change; use the `colima-status-changed`, `colima-error`, and
+   `colima-operation-output` events rather than duplicating state logic.
 3. Verify window close hides to tray, tray actions refresh the window, and
    tray failures show the window and emit an error.
 4. Update [architecture.md](architecture.md).

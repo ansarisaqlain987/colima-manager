@@ -21,6 +21,12 @@ export type StatusState =
 
 export type Operation = 'start' | 'stop';
 
+export interface OperationOutputEvent {
+  action: Operation;
+  stream: 'stdout' | 'stderr';
+  line: string;
+}
+
 export const ONBOARDING_STORAGE_KEY = 'colima-manager:welcome-dismissed';
 
 export interface StartOptions {

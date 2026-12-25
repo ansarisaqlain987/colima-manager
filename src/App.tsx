@@ -43,6 +43,7 @@ function App() {
     operation,
     actionError,
     lastChecked,
+    operationLog,
     refreshStatus,
     runAction,
     dismissActionError,
@@ -78,11 +79,19 @@ function App() {
     }
   };
 
+  const copyOperationLog = async () => {
+    try {
+      await navigator.clipboard.writeText(operationLog.join('\n'));
+    } catch (error) {
+      reportActionError(`Could not copy the activity log: ${errorMessage(error)}`);
+    }
+  };
+
   if (statusState.kind === 'loading') {
     return (
       <main className="app">
-        <div className="loading-container">
-          <div className="spinner"></div>
+        <div className="loading-container" role="status" aria-live="polite">
+          <div className="spinner" aria-hidden="true"></div>
           <p className="loading-text">Checking Colima status...</p>
         </div>
       </main>
@@ -125,7 +134,9 @@ function App() {
 
         {actionError && (
           <div className="error-banner" role="alert">
-            <span className="error-icon">⚠</span>
+            <span className="error-icon" aria-hidden="true">
+              ⚠
+            </span>
             <span className="error-message">{actionError}</span>
             <button type="button" className="btn-error-dismiss" onClick={dismissActionError}>
               Dismiss
@@ -135,8 +146,8 @@ function App() {
 
         <div className="status-card">
           <div className="card-header">
-            <div className="status-indicator">
-              <span className={`status-dot ${statusDotClass}`}></span>
+            <div className="status-indicator" role="status" aria-live="polite" aria-atomic="true">
+              <span className={`status-dot ${statusDotClass}`} aria-hidden="true"></span>
               <span className="status-text">{statusLabel}</span>
             </div>
             <div className="action-buttons">
@@ -149,7 +160,7 @@ function App() {
                 >
                   {starting ? (
                     <>
-                      <span className="button-spinner"></span>
+                      <span className="button-spinner" aria-hidden="true"></span>
                       Starting...
                     </>
                   ) : (
@@ -166,7 +177,7 @@ function App() {
                 >
                   {stopping ? (
                     <>
-                      <span className="button-spinner"></span>
+                      <span className="button-spinner" aria-hidden="true"></span>
                       Stopping...
                     </>
                   ) : (
@@ -181,7 +192,7 @@ function App() {
                 aria-label="Refresh status"
                 title="Refresh status"
               >
-                ↻
+                <span aria-hidden="true">↻</span>
               </button>
             </div>
           </div>
@@ -346,6 +357,18 @@ function App() {
             </div>
           )}
         </div>
+
+        {operationLog.length > 0 && (
+          <details className="activity-log">
+            <summary>Activity log ({operationLog.length} lines)</summary>
+            <pre className="activity-log-content" aria-label="Operation output" tabIndex={0}>
+              {operationLog.join('\n')}
+            </pre>
+            <button type="button" className="activity-log-copy" onClick={() => void copyOperationLog()}>
+              Copy log
+            </button>
+          </details>
+        )}
 
         <footer className="footer">
           {lastChecked && (

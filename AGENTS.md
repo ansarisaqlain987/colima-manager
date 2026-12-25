@@ -14,7 +14,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `01d9233`
+Read the relevant source before editing. The docs describe `main` @ `b4eba9b`
 (2026-12-25). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -27,9 +27,10 @@ use it as source material for tracked documentation.
 - React UI in `src/App.tsx` uses the `useColima` hook for state and invokes four
   Tauri commands: `get_colima_status`, `colima_start`, `colima_stop`, and
   `open_install_guide`.
-- Rust in `src-tauri/src/lib.rs` builds the tray and runs the installed `colima`
-  CLI in blocking child processes. `src-tauri/src/main.rs` only fixes `PATH`
-  and starts the library.
+- Rust in `src-tauri/src/lib.rs` builds the tray, runs the installed `colima`
+  CLI via the shared operation runner, and streams output to the UI. Pure
+  parsing/argument helpers live in `src-tauri/src/cli.rs`; `main.rs` only fixes
+  `PATH` and starts the library.
 - The tray is built in Rust and can start/stop Colima without opening the
   window. Closing the window hides it; the tray menu's **Open App** item shows
   it again. First launch shows the window once. Normal quit paths (tray
@@ -38,7 +39,9 @@ use it as source material for tracked documentation.
   mount type); status, stop, and tray actions still target the default profile.
 - Start/stop paths share an `OperationState` guard and emit
   `colima-status-changed` / `colima-error` events to keep the tray and window
-  in sync. The window polls while visible and on focus.
+  in sync. They stream `colima-operation-output` lines into an activity log;
+  failures include exit status and both streams, and operations time out after
+  30 minutes. The window polls while visible and on focus.
 
 Full flow: [`docs/architecture.md`](docs/architecture.md).
 
@@ -49,8 +52,9 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   `src/lib/colima.ts` — shared types and start-options parsing.
 - `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
   `src/fixtures/colima-status.json` — shared Rust/TS contract fixture.
-- `src-tauri/src/lib.rs` — Tauri builder plus **all** backend code today:
-  commands, status types, CLI helpers, tray, and window events.
+- `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
+  tray, and window events; `src-tauri/src/cli.rs` — pure CLI parsers,
+  validators, option DTOs, and argument builders.
 - `src-tauri/src/main.rs` — bootstrap only; keep it small.
 - `src-tauri/tauri.conf.json` — window, CSP, build hooks, bundle settings.
 - `src-tauri/capabilities/default.json` — permissions for the `main` window.
@@ -70,6 +74,8 @@ Rules for new code:
   in `src/lib/colima.ts`, and `src/fixtures/colima-status.json` in sync. Their
   JSON fields are snake_case: `active`, `container_runtime`, `cpu`, `memory`,
   `disk`.
+- Keep pure `colima` parsing and argument logic in `src-tauri/src/cli.rs`;
+  keep Tauri command registration and orchestration in `lib.rs`.
 - The React layer only renders and invokes commands; all filesystem/CLI access
   belongs in Rust.
 - Put UI in `src/App.tsx` (components can move to `src/components/` when
