@@ -8,9 +8,7 @@ use tauri::{
     Manager,
 };
 
-use std::sync::{Arc, Mutex};
-
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct ColimaStatus {
     pub active: bool,
     pub container_runtime: Option<String>,
@@ -19,20 +17,24 @@ pub struct ColimaStatus {
     pub disk: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct ColimaConfig {
-    container: Option<ContainerConfig>,
-    #[serde(rename = "cpu")]
-    config_cpu: Option<f64>,
-    #[serde(rename = "memory")]
-    config_memory: Option<f64>,
-    #[serde(rename = "disk")]
-    config_disk: Option<f64>,
+impl ColimaStatus {
+    fn inactive() -> Self {
+        Self {
+            active: false,
+            container_runtime: None,
+            cpu: None,
+            memory: None,
+            disk: None,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
-struct ContainerConfig {
+struct ColimaStatusJson {
     runtime: Option<String>,
+    cpu: Option<i64>,
+    memory: Option<i64>,
+    disk: Option<i64>,
 }
 
 fn resolve_colima_path() -> Result<PathBuf, String> {
@@ -73,6 +75,59 @@ fn sanitize_string_arg(value: Option<String>) -> Option<String> {
         .map(String::from)
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+
+    let (value, unit) = if bytes as f64 >= GIB {
+        (bytes as f64 / GIB, "GB")
+    } else if bytes as f64 >= MIB {
+        (bytes as f64 / MIB, "MB")
+    } else if bytes as f64 >= KIB {
+        (bytes as f64 / KIB, "KB")
+    } else {
+        return format!("{bytes} B");
+    };
+
+    let rounded = (value * 10.0).round() / 10.0;
+    if rounded.fract() == 0.0 {
+        format!("{rounded:.0} {unit}")
+    } else {
+        format!("{rounded:.1} {unit}")
+    }
+}
+
+fn parse_status_json(json: &str) -> Result<ColimaStatus, String> {
+    let parsed: ColimaStatusJson = serde_json::from_str(json)
+        .map_err(|error| format!("Could not parse Colima status: {error}"))?;
+
+    let cpu = parsed
+        .cpu
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0);
+    let size = |value: Option<i64>| {
+        value
+            .and_then(|value| u64::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .map(format_bytes)
+    };
+
+    Ok(ColimaStatus {
+        active: true,
+        container_runtime: sanitize_string_arg(parsed.runtime),
+        cpu,
+        memory: size(parsed.memory),
+        disk: size(parsed.disk),
+    })
+}
+
+fn is_not_running_message(stdout: &str, stderr: &str) -> bool {
+    format!("{stdout}\n{stderr}")
+        .to_lowercase()
+        .contains("is not running")
+}
+
 #[derive(Default, serde::Deserialize)]
 struct ColimaStartArgs {
     #[serde(default)]
@@ -101,7 +156,7 @@ struct ColimaStopArgs {
 async fn get_colima_status() -> Result<ColimaStatus, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let output = build_colima_command()?
-            .args(["status"])
+            .args(["status", "--json"])
             .output()
             .map_err(|e| {
                 let msg = format!("Failed to execute colima: {}", e);
@@ -112,65 +167,27 @@ async fn get_colima_status() -> Result<ColimaStatus, String> {
                 }
             })?;
 
-        let stdout_output = String::from_utf8_lossy(&output.stdout);
-        let stderr_output = String::from_utf8_lossy(&output.stderr);
-        let status_output = if !stdout_output.trim().is_empty() {
-            stdout_output.trim()
-        } else {
-            stderr_output.trim()
-        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
 
-        let active = status_output == "running" || status_output.contains("colima is running");
-
-        let mut container_runtime: Option<String> = None;
-        let mut cpu: Option<usize> = None;
-        let mut memory: Option<String> = None;
-        let mut disk: Option<String> = None;
-
-        if active {
-            let output = build_colima_command()
-                .and_then(|mut cmd| {
-                    cmd.args(["show", "--json"])
-                        .output()
-                        .map_err(|e| format!("Failed to execute colima show: {}", e))
-                })
-                .ok()
-                .filter(|o| o.status.success());
-
-            if let Some(ref output) = output {
-                let json_output = String::from_utf8_lossy(&output.stdout);
-                if let Ok(config) = serde_json::from_str::<ColimaConfig>(&json_output) {
-                    if let Some(ref runtime) = config.container.and_then(|c| c.runtime) {
-                        container_runtime = Some(runtime.clone());
-                    }
-                    if let Some(c) = config.config_cpu {
-                        cpu = Some(c as usize);
-                    }
-                    if let Some(m) = config.config_memory {
-                        memory = if m >= 1.0 {
-                            Some(format!("{:.0} GB", m))
-                        } else {
-                            Some(format!("{:.0} MB", m * 1024.0))
-                        };
-                    }
-                    if let Some(d) = config.config_disk {
-                        disk = if d >= 1.0 {
-                            Some(format!("{:.0} GB", d))
-                        } else {
-                            Some(format!("{:.0} MB", d * 1024.0))
-                        };
-                    }
-                }
+        if !output.status.success() {
+            if is_not_running_message(&stdout, &stderr) {
+                return Ok(ColimaStatus::inactive());
             }
+
+            let detail = if !stderr.trim().is_empty() {
+                stderr.trim()
+            } else {
+                stdout.trim()
+            };
+            return Err(if detail.is_empty() {
+                format!("Failed to read Colima status ({})", output.status)
+            } else {
+                detail.to_string()
+            });
         }
 
-        Ok(ColimaStatus {
-            active,
-            container_runtime,
-            cpu,
-            memory,
-            disk,
-        })
+        parse_status_json(&stdout)
     })
     .await
     .map_err(|e| format!("Failed to run get_colima_status: {}", e))?
@@ -285,9 +302,6 @@ async fn colima_stop(args: Option<ColimaStopArgs>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let should_exit = Arc::new(Mutex::new(false));
-    let exit_flag = should_exit.clone();
-
     tauri::Builder::default()
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -307,8 +321,6 @@ pub fn run() {
                 app,
                 &[&open, &separator, &status, &toggle, &separator, &quit],
             )?;
-
-            let quit_flag = should_exit.clone();
 
             let icon = app
                 .default_window_icon()
@@ -357,9 +369,6 @@ pub fn run() {
                         }
 
                         "quit" => {
-                            if let Ok(mut flag) = quit_flag.lock() {
-                                *flag = true;
-                            }
                             app.exit(0);
                         }
 
@@ -388,13 +397,79 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(move |_app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if let Ok(flag) = exit_flag.lock() {
-                    if !*flag {
-                        api.prevent_exit();
-                    }
-                }
-            }
-        });
+        .run(|_app_handle, _event| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_running_status_json() {
+        let status = parse_status_json(
+            r#"{
+                "display_name": "default",
+                "driver": "macOS Virtualization.Framework",
+                "arch": "aarch64",
+                "runtime": "docker",
+                "mount_type": "virtiofs",
+                "kubernetes": false,
+                "cpu": 4,
+                "memory": 8589934592,
+                "disk": 107374182400
+            }"#,
+        )
+        .expect("valid status JSON should parse");
+
+        assert!(status.active);
+        assert_eq!(status.container_runtime.as_deref(), Some("docker"));
+        assert_eq!(status.cpu, Some(4));
+        assert_eq!(status.memory.as_deref(), Some("8 GB"));
+        assert_eq!(status.disk.as_deref(), Some("100 GB"));
+    }
+
+    #[test]
+    fn treats_missing_or_empty_status_details_as_none() {
+        let status = parse_status_json(r#"{"cpu": 0, "memory": 0, "disk": -1}"#)
+            .expect("optional status fields may be absent");
+
+        assert!(status.active);
+        assert_eq!(status.container_runtime, None);
+        assert_eq!(status.cpu, None);
+        assert_eq!(status.memory, None);
+        assert_eq!(status.disk, None);
+    }
+
+    #[test]
+    fn treats_only_not_running_as_a_stopped_instance() {
+        let stopped = r#"time="2026-12-25T20:36:53+05:30" level=fatal msg="colima is not running""#;
+        assert!(is_not_running_message("", stopped));
+        assert!(is_not_running_message(
+            "",
+            r#"level=fatal msg="docker is not running""#
+        ));
+        assert!(!is_not_running_message("colima is running", ""));
+        assert!(!is_not_running_message(
+            "",
+            r#"level=fatal msg="failed to inspect config""#
+        ));
+    }
+
+    #[test]
+    fn formats_byte_counts_for_display() {
+        assert_eq!(format_bytes(1024 * 1024 * 1024), "1 GB");
+        assert_eq!(
+            format_bytes(1024 * 1024 * 1024 + 512 * 1024 * 1024),
+            "1.5 GB"
+        );
+        assert_eq!(format_bytes(512 * 1024 * 1024), "512 MB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(512), "512 B");
+    }
+
+    #[test]
+    fn rejects_invalid_status_json() {
+        assert!(parse_status_json("not json").is_err());
+        assert!(parse_status_json(r#"{"cpu": "four"}"#).is_err());
+    }
 }

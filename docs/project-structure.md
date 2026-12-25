@@ -1,6 +1,6 @@
 # Project structure and code placement
 
-**Snapshot:** 2026-12-25, `main` @ `26160a9`.
+**Snapshot:** 2026-12-25, based on `main` @ `5196f38`.
 
 ## Directory tree (tracked files)
 

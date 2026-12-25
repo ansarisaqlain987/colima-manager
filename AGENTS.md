@@ -14,7 +14,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `26160a9`
+Read the relevant source before editing. The docs describe `main` @ `5196f38`
 (2026-12-25). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -31,7 +31,7 @@ use it as source material for tracked documentation.
   and starts the library.
 - The tray is built in Rust and can start/stop Colima without opening the
   window. Closing the window hides it; the tray menu's **Open App** item shows
-  it again. At this snapshot tray **Quit** is the normal exit path.
+  it again. Normal quit paths (tray **Quit**, Cmd+Q, OS termination) exit.
 - The UI currently manages the default Colima profile and invokes start/stop
   with no options, although the backend accepts optional arguments.
 
@@ -109,10 +109,10 @@ The full command reference and post-change matrix are in
   and pre-commit hook run (frontend lint/build, Rust checks, Tauri build).
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
-- **Tests:** there is no test suite or `pnpm test` script at this snapshot;
-  `cargo test` reports zero tests. Do not claim coverage that does not exist.
-  Add tests with logic changes and include them in `pnpm verify` so the Dockerfile/CI
-  and pre-commit hook run them.
+- **Tests:** Rust unit tests exist in `src-tauri/src/lib.rs`; `cargo test` and
+  `pnpm verify` run them. There is no frontend test runner or `pnpm test` script
+  yet. Add tests with logic changes and include them in `pnpm verify` so the
+  Dockerfile/CI and pre-commit hook run them.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
   the combined script is blocked in a restricted environment, run the
   equivalents directly:
@@ -143,6 +143,12 @@ The full command reference and post-change matrix are in
 
 ## Guardrails
 
+- **GitHub CLI first.** For every Git or GitHub operation, try `gh` first and
+  use it where it supports the task (PRs, issues, runs, releases, workflows,
+  auth, or `gh api`). Prefer a `gh`-authenticated path over asking for SSH or
+  HTTPS setup. Use another path only when `gh` has no equivalent, and say why.
+  Local-only actions that `gh` does not cover (`git status`, `git diff`,
+  `git add`, `git commit`, branch switching) still use `git`.
 - **Do not commit, stage, push, open a PR, or create a branch unless the user
   explicitly asks.**
 - **Never publish a release** or make a draft public without explicit user

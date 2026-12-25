@@ -10,22 +10,25 @@ interface ColimaStatus {
   disk: string | null;
 }
 
+type StatusState =
+  { kind: 'loading' } | { kind: 'ready'; status: ColimaStatus } | { kind: 'unavailable'; message: string };
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function App() {
-  const [status, setStatus] = useState<ColimaStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [statusState, setStatusState] = useState<StatusState>({ kind: 'loading' });
   const [actionLoading, setActionLoading] = useState(false);
   const [activeAction, setActiveAction] = useState<'start' | 'stop' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const fetchStatus = async () => {
     try {
       const result = await invoke<ColimaStatus>('get_colima_status');
-      setStatus(result);
-      setError(null);
+      setStatusState({ kind: 'ready', status: result });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+      setStatusState({ kind: 'unavailable', message: errorMessage(err) });
     }
   };
 
@@ -36,12 +39,12 @@ function App() {
   const handleAction = async (action: 'start' | 'stop') => {
     setActiveAction(action);
     setActionLoading(true);
-    setError(null);
+    setActionError(null);
 
     try {
       await invoke(`colima_${action}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
       void fetchStatus();
       setActionLoading(false);
@@ -49,7 +52,7 @@ function App() {
     }
   };
 
-  if (loading) {
+  if (statusState.kind === 'loading') {
     return (
       <main className="app">
         <div className="loading-container">
@@ -60,6 +63,11 @@ function App() {
     );
   }
 
+  const status = statusState.kind === 'ready' ? statusState.status : null;
+  const unavailable = statusState.kind === 'unavailable';
+  const statusLabel = unavailable ? 'Unavailable' : status?.active ? 'Running' : 'Stopped';
+  const statusDotClass = unavailable ? 'unavailable' : status?.active ? 'active' : 'inactive';
+
   return (
     <main className="app">
       <div className="dashboard">
@@ -68,21 +76,24 @@ function App() {
           <p className="app-subtitle">Container runtime management for macOS</p>
         </header>
 
-        {error && (
-          <div className="error-banner">
+        {actionError && (
+          <div className="error-banner" role="alert">
             <span className="error-icon">⚠</span>
-            <span>{error}</span>
+            <span className="error-message">{actionError}</span>
+            <button type="button" className="btn-error-dismiss" onClick={() => setActionError(null)}>
+              Dismiss
+            </button>
           </div>
         )}
 
         <div className="status-card">
           <div className="card-header">
             <div className="status-indicator">
-              <span className={`status-dot ${status?.active ? 'active' : 'inactive'}`}></span>
-              <span className="status-text">{status?.active ? 'Running' : 'Stopped'}</span>
+              <span className={`status-dot ${statusDotClass}`}></span>
+              <span className="status-text">{statusLabel}</span>
             </div>
             <div className="action-buttons">
-              {!status?.active && (
+              {status && !status.active && (
                 <button
                   className={`btn btn-start ${actionLoading && activeAction === 'start' ? 'btn-loading' : ''}`}
                   onClick={() => handleAction('start')}
@@ -116,7 +127,7 @@ function App() {
                   )}
                 </button>
               )}
-              <button className="btn btn-refresh" onClick={fetchStatus}>
+              <button className="btn btn-refresh" onClick={() => void fetchStatus()} aria-label="Refresh status">
                 ↻
               </button>
             </div>
@@ -161,24 +172,34 @@ function App() {
               </div>
 
               <div className="quick-actions">
-                <button className="btn btn-outline" onClick={fetchStatus}>
+                <button className="btn btn-outline" onClick={() => void fetchStatus()}>
                   Refresh Status
                 </button>
               </div>
             </div>
           )}
 
-          {!status?.active && (
+          {status && !status.active && (
             <div className="card-body card-body-empty">
               <p className="empty-text">
                 Colima is currently stopped. Click <strong>Start</strong> to get started.
               </p>
             </div>
           )}
+
+          {statusState.kind === 'unavailable' && (
+            <div className="card-body card-body-empty">
+              <p className="empty-text">Colima status is unavailable. Check Colima and try again.</p>
+              <p className="error-detail">{statusState.message}</p>
+              <button className="btn btn-outline" onClick={() => void fetchStatus()}>
+                Retry
+              </button>
+            </div>
+          )}
         </div>
 
         <footer className="footer">
-          <button className="btn-link" onClick={fetchStatus}>
+          <button className="btn-link" onClick={() => void fetchStatus()}>
             Refresh Status
           </button>
         </footer>
