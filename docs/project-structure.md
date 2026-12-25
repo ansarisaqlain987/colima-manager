@@ -10,7 +10,7 @@
 │   ├── release-macos.yml      # Manual macOS release workflow
 │   └── tauri-build.yaml       # Manual-only Docker build verification (runner unavailable)
 ├── .husky/pre-commit          # Pre-commit hooks
-├── .skills/                   # Repository agent skills (commit, PR, release)
+├── .skills/                   # Repository agent skills (commit, PR, review, review fix, release)
 ├── docs/                      # This developer documentation
 ├── public/favicon.svg          # Product favicon served at the site root
 ├── src/                       # React frontend
@@ -80,7 +80,7 @@
 | `.husky/pre-commit`                                     | Runs lint-staged, then `pnpm verify` (the same pipeline as the Dockerfile/CI).                                    |
 | `.github/workflows/`                                    | Compile/check validation and the manual release workflow.                                                         |
 | `Dockerfile`                                            | Container recipe used by CI for the full verification pipeline.                                                   |
-| `.skills/`                                              | Local skill definitions for commit, PR, and release workflows.                                                    |
+| `.skills/`                                              | Local skill definitions for commit, PR, review, review-fix, and release workflows.                                |
 | `docs/`                                                 | Tracked architecture, structure, development, and agent documentation.                                            |
 | `AGENTS.md`                                             | Repository-wide rules for AI agents; conventions take precedence.                                                 |
 
