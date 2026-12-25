@@ -1,54 +1,80 @@
-import { useState, useEffect } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useState, type ChangeEvent } from 'react';
+import { useColima } from './hooks/useColima';
+import {
+  EMPTY_START_OPTIONS,
+  ONBOARDING_STORAGE_KEY,
+  errorMessage,
+  parseStartArgs,
+  type StartOptions,
+} from './lib/colima';
 import './App.css';
 
-interface ColimaStatus {
-  active: boolean;
-  container_runtime: string | null;
-  cpu: number | null;
-  memory: string | null;
-  disk: string | null;
-}
+const ARCH_OPTIONS = [
+  { value: '', label: 'Colima default' },
+  { value: 'aarch64', label: 'aarch64' },
+  { value: 'x86_64', label: 'x86_64' },
+];
 
-type StatusState =
-  { kind: 'loading' } | { kind: 'ready'; status: ColimaStatus } | { kind: 'unavailable'; message: string };
+const RUNTIME_OPTIONS = [
+  { value: '', label: 'Colima default' },
+  { value: 'docker', label: 'docker' },
+  { value: 'containerd', label: 'containerd' },
+  { value: 'incus', label: 'incus' },
+];
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+const MOUNT_OPTIONS = [
+  { value: '', label: 'Colima default' },
+  { value: 'sshfs', label: 'sshfs' },
+  { value: '9p', label: '9p' },
+  { value: 'virtiofs', label: 'virtiofs' },
+];
+
+function onboardingDismissed(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 function App() {
-  const [statusState, setStatusState] = useState<StatusState>({ kind: 'loading' });
-  const [actionLoading, setActionLoading] = useState(false);
-  const [activeAction, setActiveAction] = useState<'start' | 'stop' | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const {
+    statusState,
+    operation,
+    actionError,
+    lastChecked,
+    refreshStatus,
+    runAction,
+    dismissActionError,
+    reportActionError,
+    openInstallGuide,
+  } = useColima();
+  const [startOptions, setStartOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
+  const [showWelcome, setShowWelcome] = useState(() => !onboardingDismissed());
 
-  const fetchStatus = async () => {
+  const busy = operation !== null;
+  const starting = operation === 'start';
+  const stopping = operation === 'stop';
+
+  const updateStartOption = (key: keyof StartOptions) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    setStartOptions((current) => ({ ...current, [key]: event.target.value }));
+  };
+
+  const handleStart = () => {
     try {
-      const result = await invoke<ColimaStatus>('get_colima_status');
-      setStatusState({ kind: 'ready', status: result });
-    } catch (err) {
-      setStatusState({ kind: 'unavailable', message: errorMessage(err) });
+      const args = parseStartArgs(startOptions);
+      void runAction('start', args ?? undefined);
+    } catch (error) {
+      reportActionError(errorMessage(error));
     }
   };
 
-  useEffect(() => {
-    void fetchStatus();
-  }, []);
-
-  const handleAction = async (action: 'start' | 'stop') => {
-    setActiveAction(action);
-    setActionLoading(true);
-    setActionError(null);
-
+  const dismissWelcome = () => {
+    setShowWelcome(false);
     try {
-      await invoke(`colima_${action}`);
-    } catch (err) {
-      setActionError(errorMessage(err));
-    } finally {
-      void fetchStatus();
-      setActionLoading(false);
-      setActiveAction(null);
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+    } catch {
+      // The dismiss still applies to this session if storage is unavailable.
     }
   };
 
@@ -76,11 +102,32 @@ function App() {
           <p className="app-subtitle">Container runtime management for macOS</p>
         </header>
 
+        {showWelcome && (
+          <section className="welcome-card" aria-label="Welcome">
+            <div className="welcome-heading">
+              <h2>Welcome to Colima Manager</h2>
+              <button className="btn-link welcome-dismiss" onClick={dismissWelcome} aria-label="Dismiss welcome">
+                ×
+              </button>
+            </div>
+            <p>
+              Colima Manager lives in your menu bar. Closing this window hides it; choose <strong>Open App</strong> from
+              the menu-bar menu to bring it back.
+            </p>
+            <p className="welcome-hint">
+              Colima is required. The status card below shows whether it is available on this Mac.
+            </p>
+            <button className="btn-link install-link" onClick={() => void openInstallGuide()}>
+              Colima installation guide
+            </button>
+          </section>
+        )}
+
         {actionError && (
           <div className="error-banner" role="alert">
             <span className="error-icon">⚠</span>
             <span className="error-message">{actionError}</span>
-            <button type="button" className="btn-error-dismiss" onClick={() => setActionError(null)}>
+            <button type="button" className="btn-error-dismiss" onClick={dismissActionError}>
               Dismiss
             </button>
           </div>
@@ -95,12 +142,12 @@ function App() {
             <div className="action-buttons">
               {status && !status.active && (
                 <button
-                  className={`btn btn-start ${actionLoading && activeAction === 'start' ? 'btn-loading' : ''}`}
-                  onClick={() => handleAction('start')}
-                  disabled={actionLoading && activeAction === 'start'}
-                  aria-busy={actionLoading && activeAction === 'start'}
+                  className={`btn btn-start ${starting ? 'btn-loading' : ''}`}
+                  onClick={handleStart}
+                  disabled={busy}
+                  aria-busy={starting}
                 >
-                  {actionLoading && activeAction === 'start' ? (
+                  {starting ? (
                     <>
                       <span className="button-spinner"></span>
                       Starting...
@@ -112,12 +159,12 @@ function App() {
               )}
               {status?.active && (
                 <button
-                  className={`btn btn-stop ${actionLoading && activeAction === 'stop' ? 'btn-loading' : ''}`}
-                  onClick={() => handleAction('stop')}
-                  disabled={actionLoading && activeAction === 'stop'}
-                  aria-busy={actionLoading && activeAction === 'stop'}
+                  className={`btn btn-stop ${stopping ? 'btn-loading' : ''}`}
+                  onClick={() => void runAction('stop')}
+                  disabled={busy}
+                  aria-busy={stopping}
                 >
-                  {actionLoading && activeAction === 'stop' ? (
+                  {stopping ? (
                     <>
                       <span className="button-spinner"></span>
                       Stopping...
@@ -127,7 +174,13 @@ function App() {
                   )}
                 </button>
               )}
-              <button className="btn btn-refresh" onClick={() => void fetchStatus()} aria-label="Refresh status">
+              <button
+                className="btn btn-refresh"
+                onClick={() => void refreshStatus()}
+                disabled={busy}
+                aria-label="Refresh status"
+                title="Refresh status"
+              >
                 ↻
               </button>
             </div>
@@ -137,7 +190,9 @@ function App() {
             <div className="card-body">
               <div className="specs-grid">
                 <div className="spec-item">
-                  <div className="spec-icon">⚙</div>
+                  <div className="spec-icon" aria-hidden="true">
+                    ⚙
+                  </div>
                   <div className="spec-content">
                     <span className="spec-label">CPUs</span>
                     <span className="spec-value">{status.cpu ?? '—'}</span>
@@ -145,7 +200,9 @@ function App() {
                 </div>
 
                 <div className="spec-item">
-                  <div className="spec-icon">💾</div>
+                  <div className="spec-icon" aria-hidden="true">
+                    💾
+                  </div>
                   <div className="spec-content">
                     <span className="spec-label">Memory</span>
                     <span className="spec-value">{status.memory ?? '—'}</span>
@@ -153,7 +210,9 @@ function App() {
                 </div>
 
                 <div className="spec-item">
-                  <div className="spec-icon">💿</div>
+                  <div className="spec-icon" aria-hidden="true">
+                    💿
+                  </div>
                   <div className="spec-content">
                     <span className="spec-label">Disk</span>
                     <span className="spec-value">{status.disk ?? '—'}</span>
@@ -162,19 +221,15 @@ function App() {
 
                 {status.container_runtime && (
                   <div className="spec-item">
-                    <div className="spec-icon">🐳</div>
+                    <div className="spec-icon" aria-hidden="true">
+                      🐳
+                    </div>
                     <div className="spec-content">
                       <span className="spec-label">Runtime</span>
                       <span className="spec-value">{status.container_runtime}</span>
                     </div>
                   </div>
                 )}
-              </div>
-
-              <div className="quick-actions">
-                <button className="btn btn-outline" onClick={() => void fetchStatus()}>
-                  Refresh Status
-                </button>
               </div>
             </div>
           )}
@@ -184,6 +239,97 @@ function App() {
               <p className="empty-text">
                 Colima is currently stopped. Click <strong>Start</strong> to get started.
               </p>
+
+              <details className="start-options">
+                <summary>Start options</summary>
+                <div className="options-grid">
+                  <label className="option-field">
+                    <span>Profile</span>
+                    <input
+                      type="text"
+                      value={startOptions.profile}
+                      onChange={updateStartOption('profile')}
+                      placeholder="default"
+                      disabled={busy}
+                    />
+                  </label>
+                  <label className="option-field">
+                    <span>CPUs</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={64}
+                      step={1}
+                      value={startOptions.cpu}
+                      onChange={updateStartOption('cpu')}
+                      placeholder="Colima default"
+                      disabled={busy}
+                    />
+                  </label>
+                  <label className="option-field">
+                    <span>Memory (GiB)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={startOptions.memory}
+                      onChange={updateStartOption('memory')}
+                      placeholder="Colima default"
+                      disabled={busy}
+                    />
+                  </label>
+                  <label className="option-field">
+                    <span>Disk (GiB)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={8192}
+                      step={1}
+                      value={startOptions.disk}
+                      onChange={updateStartOption('disk')}
+                      placeholder="Colima default"
+                      disabled={busy}
+                    />
+                  </label>
+                  <label className="option-field">
+                    <span>Architecture</span>
+                    <select value={startOptions.arch} onChange={updateStartOption('arch')} disabled={busy}>
+                      {ARCH_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="option-field">
+                    <span>Runtime</span>
+                    <select
+                      value={startOptions.containerRuntime}
+                      onChange={updateStartOption('containerRuntime')}
+                      disabled={busy}
+                    >
+                      {RUNTIME_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="option-field">
+                    <span>Mount type</span>
+                    <select value={startOptions.mountType} onChange={updateStartOption('mountType')} disabled={busy}>
+                      {MOUNT_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <p className="options-hint">
+                  Leave a field at its default to use Colima&apos;s configured value. Options apply to the next Start.
+                </p>
+              </details>
             </div>
           )}
 
@@ -191,17 +337,22 @@ function App() {
             <div className="card-body card-body-empty">
               <p className="empty-text">Colima status is unavailable. Check Colima and try again.</p>
               <p className="error-detail">{statusState.message}</p>
-              <button className="btn btn-outline" onClick={() => void fetchStatus()}>
+              <button className="btn btn-outline" onClick={() => void refreshStatus()} disabled={busy}>
                 Retry
+              </button>
+              <button className="btn-link install-link" onClick={() => void openInstallGuide()}>
+                Colima installation guide
               </button>
             </div>
           )}
         </div>
 
         <footer className="footer">
-          <button className="btn-link" onClick={() => void fetchStatus()}>
-            Refresh Status
-          </button>
+          {lastChecked && (
+            <span className="last-checked">
+              Last checked <time dateTime={lastChecked.toISOString()}>{lastChecked.toLocaleTimeString()}</time>
+            </span>
+          )}
         </footer>
       </div>
     </main>

@@ -12,19 +12,21 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `5196f38` (2026-12-25). Trust the code if
+The docs describe the code based on `main` @ `01d9233` (2026-12-25). Trust the code if
 it differs, then fix the docs in the same change.
 
 ## Mental model
 
-- React 19 + TypeScript UI in `src/App.tsx` (styles in `src/App.css`).
+- React 19 + TypeScript UI in `src/App.tsx` (styles in `src/App.css`). The
+  `useColima` hook owns status/action state; shared types and form parsing live
+  in `src/lib/colima.ts`.
 - Tauri 2 + Rust host in `src-tauri/src/lib.rs`; `main.rs` is only bootstrap.
-- Three registered commands: `get_colima_status`, `colima_start`,
-  `colima_stop`.
+- Four registered commands: `get_colima_status`, `colima_start`, `colima_stop`,
+  and `open_install_guide`.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem itself.
-- The app is a macOS menu-bar accessory app: starts hidden, uses a tray menu,
-  hides on window close.
+- The app is a macOS menu-bar accessory app: first launch shows the window;
+  later launches start hidden and use the tray menu. Window close hides.
 - Both frontend and backend rely on a shared shape:
   `active`, `container_runtime`, `cpu`, `memory`, `disk`.
 
@@ -48,8 +50,12 @@ it differs, then fix the docs in the same change.
 - **Tauri capabilities are intentionally minimal** (`core:default`). Add new
   permissions only when the feature genuinely needs them, and update the
   capability file.
-- **The app starts hidden.** If you test via `pnpm tauri dev`, open the tray
-  menu and choose **Open App**.
+- **First launch differs from normal launch.** The first run shows the window
+  and writes a `first-run-complete` marker; later runs start hidden. If you test
+  via `pnpm tauri dev`, use the tray menu's **Open App** after that.
+- **Operations are serialized.** Start/stop paths and the tray toggle must go
+  through the shared `OperationState` guard so overlapping operations get
+  rejected cleanly.
 
 ## Common task recipes
 
@@ -67,36 +73,42 @@ it differs, then fix the docs in the same change.
 
 1. Check the installed CLI's help first (for example `colima start --help`).
    Flags differ across versions; do not assume.
-2. Update the argument builder (`build_colima_command`, `colima_start`,
-   `colima_stop`) using separate `.arg(...)` calls.
-3. Validate optional string values the way the existing helpers do.
-4. Add or update a focused Rust unit test for the argument builder/parser if
-   one exists; if not, extract a small pure function so it can be tested.
+2. Update the argument builder (`build_start_flags`,
+   `start_colima_operation`, `stop_colima_operation`) using separate `.arg(...)`
+   calls.
+3. Validate option values in the pure builder; the UI must pass only supported
+   choices and the backend rejects invalid bounds/values.
+4. Add or update focused Rust unit tests for the argument builder/parser.
 5. Run the Rust checks and [development.md](development.md#after-changing-code).
 
 ### Change the status model
 
 1. Change the Rust `ColimaStatus` fields in `src-tauri/src/lib.rs`.
-2. Change the `ColimaStatus` interface at the top of `src/App.tsx`.
+2. Change the `ColimaStatus` interface in `src/lib/colima.ts` and the shared
+   `src/fixtures/colima-status.json` fixture.
 3. Update every rendering branch and null fallback.
 4. Update the data-shape table in [architecture.md](architecture.md).
-5. Build and verify the actual UI states.
+5. Run both contract tests (Rust serialization + TypeScript keys) and verify
+   the actual UI states.
 
 ### Add or change UI state
 
-1. Keep related state in `src/App.tsx` unless it clearly belongs in a reusable
-   component/hook.
+1. Put data/command state and effects in `src/hooks/useColima.ts`; keep small
+   view-only state in `src/App.tsx`. Share types in `src/lib/colima.ts`.
 2. Keep loading, error, and empty states distinct in the render tree.
 3. Keep both light and dark CSS working (`prefers-color-scheme`).
-4. Verify with `pnpm tauri dev`; run `pnpm lint:check` and `pnpm build`.
+4. Add or update Vitest coverage in `src/App.test.tsx` / `src/lib/colima.test.ts`,
+   then run `pnpm lint:check`, `pnpm test`, and `pnpm build`.
 
 ### Change tray or window lifecycle
 
-1. The relevant setup is in `src-tauri/src/lib.rs` (`run`, the tray builder,
-   `.on_window_event`, and the run callback).
+1. The relevant setup is in `src-tauri/src/lib.rs` (`run`, `OperationState`,
+   stored `TrayItems`, the tray builder, and `.on_window_event`).
 2. Keep the frontend and tray behavior consistent when both can trigger the
-   same state change.
-3. Verify the window still hides to the tray and can be reopened.
+   same state change; use the `colima-status-changed` and `colima-error`
+   events rather than duplicating state logic.
+3. Verify window close hides to tray, tray actions refresh the window, and
+   tray failures show the window and emit an error.
 4. Update [architecture.md](architecture.md).
 
 ### Add a dependency, permission, or config key
@@ -149,8 +161,8 @@ Before handing work back:
 - [ ] `pnpm verify` passes — the shared pipeline used by the pre-commit hook and
       Dockerfile — plus any targeted checks in
       [development.md](development.md#after-changing-code).
-- [ ] Tests were added or updated when logic changed. Rust unit tests run via
-      `cargo test` (and `pnpm verify`); the frontend has no test runner yet.
+- [ ] Tests were added or updated when logic changed: Rust tests via
+      `cargo test`, frontend tests via `pnpm test`; both run in `pnpm verify`.
 - [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules
       or commands changed.
 - [ ] No generated files, secrets, or `audit/` contents are staged/committed.

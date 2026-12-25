@@ -2,7 +2,7 @@
 
 Tauri 2 + React 19 + TypeScript 5.8 + Vite 7 desktop app for managing a local
 [Colima](https://github.com/colima-dev/colima) VM. It is a **macOS menu-bar
-accessory app**: it starts hidden with no Dock icon.
+accessory app**: it starts hidden after the first launch and has no Dock icon.
 
 ## Read first
 
@@ -14,7 +14,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `5196f38`
+Read the relevant source before editing. The docs describe `main` @ `01d9233`
 (2026-12-25). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -24,23 +24,31 @@ use it as source material for tracked documentation.
 
 ## How the app works
 
-- React UI in `src/App.tsx` invokes three Tauri commands:
-  `get_colima_status`, `colima_start`, and `colima_stop`.
+- React UI in `src/App.tsx` uses the `useColima` hook for state and invokes four
+  Tauri commands: `get_colima_status`, `colima_start`, `colima_stop`, and
+  `open_install_guide`.
 - Rust in `src-tauri/src/lib.rs` builds the tray and runs the installed `colima`
   CLI in blocking child processes. `src-tauri/src/main.rs` only fixes `PATH`
   and starts the library.
 - The tray is built in Rust and can start/stop Colima without opening the
   window. Closing the window hides it; the tray menu's **Open App** item shows
-  it again. Normal quit paths (tray **Quit**, Cmd+Q, OS termination) exit.
-- The UI currently manages the default Colima profile and invokes start/stop
-  with no options, although the backend accepts optional arguments.
+  it again. First launch shows the window once. Normal quit paths (tray
+  **Quit**, Cmd+Q, OS termination) exit.
+- The UI exposes start options (profile, CPU, memory, disk, arch, runtime,
+  mount type); status, stop, and tray actions still target the default profile.
+- Start/stop paths share an `OperationState` guard and emit
+  `colima-status-changed` / `colima-error` events to keep the tray and window
+  in sync. The window polls while visible and on focus.
 
 Full flow: [`docs/architecture.md`](docs/architecture.md).
 
 ## Structure and code placement
 
-- `src/main.tsx` — React entry; `src/App.tsx` — all UI, state, and invokes;
-  `src/App.css` — all styling.
+- `src/main.tsx` — React entry; `src/App.tsx` — UI; `src/App.css` — styling.
+- `src/hooks/useColima.ts` — status/action state, invokes, events, polling;
+  `src/lib/colima.ts` — shared types and start-options parsing.
+- `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
+  `src/fixtures/colima-status.json` — shared Rust/TS contract fixture.
 - `src-tauri/src/lib.rs` — Tauri builder plus **all** backend code today:
   commands, status types, CLI helpers, tray, and window events.
 - `src-tauri/src/main.rs` — bootstrap only; keep it small.
@@ -58,14 +66,16 @@ Rules for new code:
   (follow the existing async-command pattern). Never block the event loop.
 - Build commands with separate `Command::arg(...)` calls; never interpolate
   arguments into a shell string. Trim/validate optional string inputs.
-- Keep the Rust `ColimaStatus` struct and the TypeScript `ColimaStatus`
-  interface at the top of `src/App.tsx` in sync. Their JSON fields are
-  snake_case: `active`, `container_runtime`, `cpu`, `memory`, `disk`.
+- Keep the Rust `ColimaStatus` struct, the TypeScript `ColimaStatus` interface
+  in `src/lib/colima.ts`, and `src/fixtures/colima-status.json` in sync. Their
+  JSON fields are snake_case: `active`, `container_runtime`, `cpu`, `memory`,
+  `disk`.
 - The React layer only renders and invokes commands; all filesystem/CLI access
   belongs in Rust.
-- When extracting files, put components under `src/components/`, hooks under
-  `src/hooks/`, and backend modules under `src-tauri/src/`. Those folders do not
-  exist yet; update `docs/project-structure.md` if you add structure.
+- Put UI in `src/App.tsx` (components can move to `src/components/` when
+  extracted), data/command state in `src/hooks/useColima.ts`, shared types and
+  pure helpers in `src/lib/colima.ts`, and backend modules under
+  `src-tauri/src/`. Update `docs/project-structure.md` if you add structure.
 - New config belongs in the existing place: app settings in
   `src-tauri/tauri.conf.json`, permissions in `capabilities/`, macOS metadata in
   `Info.plist`, Vite settings in `vite.config.ts`.
@@ -80,6 +90,8 @@ substitute npm/yarn.
 | `pnpm dev`         | Vite dev server only (port 1420)                    |
 | `pnpm tauri dev`   | Full Tauri desktop app (starts Vite under the hood) |
 | `pnpm build`       | `tsc && vite build`                                 |
+| `pnpm test`        | Run the Vitest frontend suite                       |
+| `pnpm test:watch`  | Run Vitest in watch mode                            |
 | `pnpm tauri build` | Builds and packages the desktop app                 |
 | `pnpm build:macos` | Builds a macOS DMG installer                        |
 | `pnpm build:app`   | Builds the app without bundling                     |
@@ -93,7 +105,7 @@ The full command reference and post-change matrix are in
 
 ## After changing code
 
-- **Frontend (TS/TSX/CSS):** `pnpm lint:check` then `pnpm build`.
+- **Frontend (TS/TSX/CSS):** `pnpm lint:check`, `pnpm test`, then `pnpm build`.
 - **Rust (from the repository root):**
 
   ```bash
@@ -103,16 +115,15 @@ The full command reference and post-change matrix are in
   cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
   ```
 
-- **Runtime behaviour:** verify in `pnpm tauri dev`. The app starts hidden;
-  use the tray menu's **Open App** item.
+- **Runtime behaviour:** verify in `pnpm tauri dev`. First launch shows the
+  window; later launches start hidden—use the tray menu's **Open App** item.
 - **Shared verification pipeline:** `pnpm verify` — the same step the Dockerfile
-  and pre-commit hook run (frontend lint/build, Rust checks, Tauri build).
+  and pre-commit hook run (frontend lint/test/build, Rust checks, Tauri build).
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
-- **Tests:** Rust unit tests exist in `src-tauri/src/lib.rs`; `cargo test` and
-  `pnpm verify` run them. There is no frontend test runner or `pnpm test` script
-  yet. Add tests with logic changes and include them in `pnpm verify` so the
-  Dockerfile/CI and pre-commit hook run them.
+- **Tests:** Vitest/RTL tests cover the frontend and Rust unit tests cover the
+  CLI/state logic. `pnpm test`, `cargo test`, and `pnpm verify` run them. Add
+  tests with logic changes and keep them in `pnpm verify`.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
   the combined script is blocked in a restricted environment, run the
   equivalents directly:
@@ -138,8 +149,8 @@ The full command reference and post-change matrix are in
   unused values rather than disabling checks.
 - Tauri capabilities are intentionally minimal (`core:default`). Add
   permissions only when a feature genuinely requires them.
-- The app starts hidden in the tray. Window close hides it; closing should not
-  become an exit.
+- First launch shows the main window; subsequent launches start hidden in the
+  tray. Window close hides it; closing should not become an exit.
 
 ## Guardrails
 

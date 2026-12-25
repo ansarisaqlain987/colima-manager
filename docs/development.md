@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-25, based on `main` @ `5196f38`.
+**Snapshot:** 2026-12-25, based on `main` @ `01d9233`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -56,6 +56,8 @@ Run these from the repository root unless a command says otherwise.
 | `pnpm dev`             | Start Vite only on port 1420                                            | Frontend-only visual work; not the desktop app |
 | `pnpm tauri dev`       | Start Vite + Rust and launch the desktop app                            | Whenever testing real app behaviour            |
 | `pnpm build`           | `tsc && vite build` → `dist/`                                           | After frontend/TS changes                      |
+| `pnpm test`            | Run the Vitest suite once                                               | After frontend logic changes                   |
+| `pnpm test:watch`      | Run Vitest in watch mode                                                | While writing frontend tests                   |
 | `pnpm preview`         | Preview the built Vite output                                           | Quick check of the web build only              |
 | `pnpm tauri build`     | Build/package the desktop app                                           | Release-style local check                      |
 | `pnpm build:macos`     | `pnpm tauri build --bundles dmg`                                        | Build a macOS DMG locally                      |
@@ -68,8 +70,8 @@ Run these from the repository root unless a command says otherwise.
 | `pnpm lint-staged-run` | Run lint-staged directly                                                | Debugging pre-commit staging checks            |
 | `pnpm tauri`           | Pass a command through to the Tauri CLI                                 | Other Tauri CLI operations                     |
 
-Rust has a unit-test suite in `src-tauri/src/lib.rs`; the frontend has no test
-runner or `pnpm test` script yet. See [Testing](#testing).
+Rust and frontend tests are both part of `pnpm verify`. See
+[Testing](#testing).
 
 `pnpm lint:check` and `pnpm lint:fix` use the declared Prettier devDependency.
 If the combined script is blocked in a restricted environment, run the local
@@ -87,7 +89,7 @@ baseline before handing off.
 
 | What changed                                           | Run at minimum                                                                                                                                                                                                                                                                                                                   | Notes                                                                                     |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| TS/TSX in `src/`                                       | `pnpm lint:check` then `pnpm build`                                                                                                                                                                                                                                                                                              | Also exercise the behaviour with `pnpm tauri dev`.                                        |
+| TS/TSX in `src/`                                       | `pnpm lint:check`, `pnpm test`, then `pnpm build`                                                                                                                                                                                                                                                                                | Also exercise the behaviour with `pnpm tauri dev`.                                        |
 | CSS only                                               | `pnpm build`                                                                                                                                                                                                                                                                                                                     | Visually check both light and dark appearance.                                            |
 | Rust in `src-tauri/`                                   | `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`; `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings`; `cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features`; `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features` | Then run `pnpm tauri dev` to verify the real command flow. The Rust unit tests must pass. |
 | Tauri window/CSP config, capabilities, or `Info.plist` | `pnpm tauri dev` (restart) and `pnpm build`                                                                                                                                                                                                                                                                                      | Capability/permission failures often only appear at runtime.                              |
@@ -102,6 +104,7 @@ From the repository root:
 
 ```bash
 pnpm lint:check
+pnpm test
 pnpm build
 cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
@@ -110,10 +113,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 ```
 
 `pnpm verify` is the shared verification pipeline used by both the
-Dockerfile/CI and the pre-commit hook. It runs `pnpm lint:check`, `pnpm build`,
-`pnpm verify:rust` (format check, Clippy, `cargo check`, and `cargo test`), and
-`pnpm tauri build --no-bundle`. The manual baseline above is the same set of
-checks, run step by step.
+Dockerfile/CI and the pre-commit hook. It runs `pnpm lint:check`, `pnpm test`,
+`pnpm build`, `pnpm verify:rust` (format check, Clippy, `cargo check`, and
+`cargo test`), and `pnpm tauri build --no-bundle`. The manual baseline above is
+the same set of checks, run step by step.
 
 The containerized equivalent used by CI is:
 
@@ -135,9 +138,9 @@ The `Dockerfile` installs Rust 1.96.1, Node 24, and pnpm 11.8.0, then runs
 
 1. `npx lint-staged` — for staged `src/**/*.{ts,tsx}` files: `eslint --fix`,
    `prettier --write`, `eslint`, `prettier --check`. lint-staged re-stages fixes.
-2. `pnpm verify` — the shared CI pipeline: `pnpm lint:check`, `pnpm build`,
-   Rust format check, Clippy with `-D warnings`, `cargo check`, `cargo test`,
-   and `pnpm tauri build --no-bundle`.
+2. `pnpm verify` — the shared CI pipeline: `pnpm lint:check`, `pnpm test`,
+   `pnpm build`, Rust format check, Clippy with `-D warnings`, `cargo check`,
+   `cargo test`, and `pnpm tauri build --no-bundle`.
 
 `pnpm verify` does not run `pnpm tauri dev`. If lint-staged fixes files,
 inspect the changes and make sure they are staged before retrying.
@@ -149,34 +152,44 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
-- Rust has unit tests in `src-tauri/src/lib.rs` (status JSON parsing, byte
-  formatting, and not-running detection). Run them with
-  `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`;
-  `pnpm verify` also runs them.
-- The frontend has no test runner and `package.json` has no `test` script yet.
+- Rust unit tests in `src-tauri/src/lib.rs` cover status JSON parsing and
+  formatting, error classification, start-argument validation, the operation
+  guard, and the shared status fixture. Run them with
+  `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
+- Frontend tests use Vitest and React Testing Library:
+  `src/App.test.tsx` covers the status/action UI, auto-refresh, tray errors,
+  onboarding, and start options; `src/lib/colima.test.ts` covers option
+  parsing and the type-key contract. `vitest.config.ts` uses jsdom and
+  `src/test/setup.ts` registers the DOM matchers. Run `pnpm test` or
+  `pnpm test:watch`.
+- `src/fixtures/colima-status.json` is the shared status contract fixture; the
+  Rust serialization test and the TypeScript key test both read it.
+- Both suites are part of `pnpm verify`, so the Dockerfile/CI and pre-commit
+  hook run them.
 
-If you add tests:
-
-- Add a `pnpm test` script for frontend tests (for example Vitest + React
-  Testing Library) in `package.json`.
-- For Rust, add tests beside the code and run
-  `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`
-  (already part of `verify`).
-- Add any new frontend test command to the `verify` script in `package.json` so
-  the Dockerfile/CI and pre-commit hook run it too.
-- Document the new command in the table above and in the full baseline.
+Place new tests beside the module they cover and update the shared fixture if
+the `ColimaStatus` shape changes. Document any new test command in the table
+and full baseline above.
 
 ### Manual verification checklist
 
 When changing runtime behaviour, verify in `pnpm tauri dev`:
 
-1. The app starts hidden in the menu bar; **Open App** shows/focuses the window.
+1. A first run (or a cleared `first-run-complete` marker) shows the window and
+   welcome card; later starts are hidden in the menu bar and **Open App**
+   shows/focuses the window.
 2. Status renders correctly for a stopped and a running VM, including missing
    detail values.
-3. Start and Stop show their loading states and the refreshed state afterwards.
-4. A failure is visible to the user and can be dismissed or recovered from.
-5. Closing the window hides it; the tray remains available.
-6. Light and dark app appearances remain readable.
+3. Start options accept values and validation errors are visible.
+4. Start and Stop keep controls disabled until the post-action refresh
+   completes, then show the refreshed state.
+5. A failure is persistent and dismissible; a missing CLI shows Unavailable
+   with the installation guide.
+6. Window focus, visibility, the 10-second poll, and tray actions keep the
+   window and tray in sync; tray failures bring the window forward with the
+   error.
+7. Closing the window hides it; the tray remains available.
+8. Light and dark app appearances remain readable.
 
 `colima start`, `colima stop`, and related actions change local VM state and can
 take minutes. Do not run them as part of an automated or casual test unless
