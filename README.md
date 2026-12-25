@@ -37,6 +37,7 @@ Use `pnpm` for all commands in this repository.
 - `pnpm dev` — Start the Vite dev server on port `1420`
 - `pnpm tauri dev` — Run the full desktop app in development
 - `pnpm build` — Build the frontend and output production assets
+- `pnpm test` — Run the Vitest frontend test suite
 - `pnpm tauri build` — Package the desktop app
 - `pnpm build:macos` — Build a macOS DMG installer
 - `pnpm lint:check` — Check lint and formatting
@@ -49,9 +50,9 @@ Use `pnpm` for all commands in this repository.
 - `src-tauri/**` is excluded from Vite file watching during `tauri dev`
 - `TAURI_DEV_HOST` can override the Tauri dev host
 - Rust crate name: `colima_manager_lib`
-- The app is a macOS menu-bar accessory app: it starts hidden with no Dock icon.
-  Use the tray menu's **Open App** item to show the window; closing the window
-  hides it again.
+- The app is a macOS menu-bar accessory app with no Dock icon. The first launch
+  shows the window; later launches start hidden. Use the tray menu's **Open
+  App** item to show the window; closing the window hides it again.
 
 ## Where to Look First
 

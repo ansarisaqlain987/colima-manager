@@ -1,10 +1,10 @@
-name: Build and Publish macOS Release
+name: Build macOS Release Draft
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag to create or update (for example v1.2.3)'
+        description: 'Release tag to create or update (for example 1.2.3)'
         required: true
       release_name:
         description: 'Release title'
@@ -17,51 +17,87 @@ on:
         required: false
         default: 'false'
 
+permissions:
+  contents: write
+
 jobs:
   build_and_publish:
-    name: Build macOS Release
-    runs-on: [self-hosted, linux]
-    container:
-      image: ivangabriele/tauri:debian-bullseye-18
-      options: --security-opt seccomp=unconfined
+    name: Build macOS Release Draft
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.8.0
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --no-self-update
+          rustup default 1.96.1
+
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build macOS package
+      # Configure the APPLE_* and KEYCHAIN_PASSWORD secrets to sign and notarize.
+      # Without APPLE_CERTIFICATE, the build continues and produces an unsigned DMG.
+      - name: Check signing configuration
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build macOS package (signed and notarized)
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
+        run: pnpm build:macos
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+
+      - name: Build macOS package (unsigned)
+        if: ${{ steps.signing.outputs.enabled != 'true' }}
         run: pnpm build:macos
 
-      - name: Locate release asset
+      - name: Locate DMG artifact
         id: asset
+        shell: bash
         run: |
-          set -e
-          artifact=$(find ./src-tauri/target/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.app.zip' -o -name '*.app' \) | head -n 1)
+          set -euo pipefail
+          artifact="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' | head -n 1)"
           if [ -z "$artifact" ]; then
-            echo 'No release artifact found in src-tauri/target/release/bundle'
+            echo 'No DMG artifact found in src-tauri/target/release/bundle/dmg'
             exit 1
           fi
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-          echo "asset_name=$(basename "$artifact")" >> "$GITHUB_OUTPUT"
 
-      - name: Create GitHub release
-        id: create_release
-        uses: softprops/action-gh-release@v1
+      - name: Create draft GitHub release
+        uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.release_tag }}
-          name: ${{ github.event.inputs.release_name || github.event.inputs.release_tag }}
-          body: ${{ github.event.inputs.release_body }}
-          draft: false
-          prerelease: ${{ github.event.inputs.prerelease }}
+          tag_name: ${{ inputs.release_tag }}
+          name: ${{ inputs.release_name || inputs.release_tag }}
+          body: ${{ inputs.release_body }}
+          draft: true
+          prerelease: ${{ inputs.prerelease == 'true' }}
+          target_commitish: ${{ github.sha }}
+          files: ${{ steps.asset.outputs.artifact }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload release asset
-        uses: softprops/action-upload-release-asset@v1
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ${{ steps.asset.outputs.artifact }}
-          asset_name: ${{ steps.asset.outputs.asset_name }}

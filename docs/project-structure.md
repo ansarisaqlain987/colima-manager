@@ -1,6 +1,6 @@
 # Project structure and code placement
 
-**Snapshot:** 2026-12-25, based on `main` @ `5196f38`.
+**Snapshot:** 2026-12-25, based on `main` @ `01d9233`.
 
 ## Directory tree (tracked files)
 
@@ -15,6 +15,12 @@
 ├── public/                    # Static assets served at the site root
 ├── src/                       # React frontend
 │   ├── assets/
+│   ├── fixtures/colima-status.json
+│   ├── hooks/useColima.ts
+│   ├── lib/colima.ts
+│   ├── lib/colima.test.ts
+│   ├── test/setup.ts
+│   ├── App.test.tsx
 │   ├── App.css
 │   ├── App.tsx
 │   ├── main.tsx
@@ -40,6 +46,7 @@
 ├── tsconfig.json
 ├── tsconfig.node.json
 ├── vite.config.ts
+├── vitest.config.ts
 ├── eslint.config.js
 ├── .prettierrc / .prettierignore
 ├── .lintstagedrc.json
@@ -51,17 +58,22 @@
 | Path                                                    | Responsibility                                                                                                    |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `src/main.tsx`                                          | React entry point; mounts `<App />` in `StrictMode`.                                                              |
-| `src/App.tsx`                                           | Current UI, React state, status/action calls, conditional rendering.                                              |
+| `src/App.tsx`                                           | Dashboard UI: status card, error alert, start-options form, onboarding card.                                      |
+| `src/hooks/useColima.ts`                                | Status/action state machine, Tauri invokes/events, polling, last-checked time.                                    |
+| `src/lib/colima.ts`                                     | Shared frontend types and start-options parsing.                                                                  |
+| `src/App.test.tsx`, `src/lib/colima.test.ts`            | Vitest/React Testing Library coverage for UI state, refresh behavior, onboarding, and option parsing.             |
+| `src/test/setup.ts`, `src/fixtures/colima-status.json`  | DOM matcher setup and the shared Rust/TypeScript status contract fixture.                                         |
 | `src/App.css`                                           | All component styles and light/dark colour rules.                                                                 |
 | `src/assets/`, `public/`                                | Frontend static assets; `index.html` currently points its favicon at `/vite.svg`.                                 |
 | `src-tauri/src/main.rs`                                 | Native entry: `fix_path_env::fix()`, then calls the library. Keep it a tiny bootstrap.                            |
-| `src-tauri/src/lib.rs`                                  | Everything backend today: Tauri builder, commands, status types, CLI helpers, tray, window events, exit handling. |
+| `src-tauri/src/lib.rs`                                  | Everything backend today: Tauri builder, commands, operation guard, status/argument helpers, tray, window events. |
 | `src-tauri/tauri.conf.json`                             | App identity, window config, CSP, dev/build hooks, bundle targets/icons.                                          |
 | `src-tauri/capabilities/default.json`                   | Tauri permissions for the `main` window (`core:default`).                                                         |
 | `src-tauri/Info.plist`                                  | macOS bundle metadata; sets `LSUIElement` so the app has no Dock icon.                                            |
 | `src-tauri/Cargo.toml` / `Cargo.lock`                   | Rust crate (`colima_manager_lib`) and dependencies.                                                               |
-| `package.json` / `pnpm-lock.yaml`                       | Frontend/Tauri scripts and JS dependencies. Use `pnpm` only.                                                      |
+| `package.json` / `pnpm-lock.yaml`                       | Frontend/Tauri/test scripts and JS dependencies. Use `pnpm` only.                                                 |
 | `vite.config.ts`                                        | Port 1420, strict port, dev host/HMR, ignores `src-tauri/**` in watch.                                            |
+| `vitest.config.ts`                                      | jsdom test environment and test setup file.                                                                       |
 | `tsconfig*.json`                                        | TypeScript project settings; `strict` and unused checks are on.                                                   |
 | `eslint.config.js`, `.prettierrc`, `.lintstagedrc.json` | Lint/format configuration and staged-file tasks.                                                                  |
 | `.husky/pre-commit`                                     | Runs lint-staged, then `pnpm verify` (the same pipeline as the Dockerfile/CI).                                    |
@@ -117,8 +129,9 @@ mix a refactor with a behaviour change unless the task needs it.
   existing code does.
 - The backend owns all `colima` interaction. The React layer must not spawn
   processes or access the filesystem directly.
-- Keep shared fields in sync with the TypeScript interface at the top of
-  `src/App.tsx` (currently `ColimaStatus`).
+- Keep shared fields in sync with the TypeScript interface in
+  `src/lib/colima.ts` (currently `ColimaStatus`) and the shared fixture used by
+  both contract tests.
 
 If `lib.rs` grows enough to justify splitting it, introduce focused modules
 under `src-tauri/src/` (for example `colima.rs` for CLI/parse helpers,
@@ -128,13 +141,14 @@ modules yet; do not describe them as existing.
 
 ### Frontend placement rules
 
-- Keep state and rendering that share one concern together today in
-  `src/App.tsx`; it is small enough that premature splitting is not required.
-- When extracting, recommended locations are `src/components/` for reusable
-  React components and `src/hooks/` for hooks; name component files in
-  PascalCase. These folders do not exist yet.
+- `src/App.tsx` renders the UI and owns small view-state concerns (form values and
+  onboarding visibility). Data loading, operations, polling, and events belong
+  in `src/hooks/useColima.ts`; shared types and pure start-option parsing belong
+  in `src/lib/colima.ts`.
+- `src/hooks/` exists; `src/components/` does not yet. If extracting reusable
+  React components, use `src/components/` and PascalCase files.
 - Use `invoke` from `@tauri-apps/api/core` only; the command names are
-  `get_colima_status`, `colima_start`, and `colima_stop`.
+  `get_colima_status`, `colima_start`, `colima_stop`, and `open_install_guide`.
 - Keep visual styles in `App.css` unless a new component brings its own CSS
   module; do not add global CSS that shadows existing classes.
 - Preserve the `prefers-color-scheme: dark` rules for new UI.

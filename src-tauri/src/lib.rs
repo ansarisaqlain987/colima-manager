@@ -1,11 +1,13 @@
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    Manager,
+    AppHandle, Emitter, Manager, Wry,
 };
 
 #[derive(Debug, serde::Serialize)]
@@ -35,6 +37,38 @@ struct ColimaStatusJson {
     cpu: Option<i64>,
     memory: Option<i64>,
     disk: Option<i64>,
+}
+
+#[derive(Clone, Default)]
+struct OperationState {
+    busy: Arc<AtomicBool>,
+}
+
+struct OperationGuard {
+    busy: Arc<AtomicBool>,
+}
+
+impl OperationState {
+    fn begin(&self) -> Result<OperationGuard, String> {
+        self.busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| OperationGuard {
+                busy: Arc::clone(&self.busy),
+            })
+            .map_err(|_| "Another Colima operation is already in progress.".to_string())
+    }
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+struct TrayItems {
+    toggle: MenuItem<Wry>,
+    status: MenuItem<Wry>,
 }
 
 fn resolve_colima_path() -> Result<PathBuf, String> {
@@ -128,14 +162,99 @@ fn is_not_running_message(stdout: &str, stderr: &str) -> bool {
         .contains("is not running")
 }
 
-#[derive(Default, serde::Deserialize)]
+fn is_colima_missing_error(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("colima executable not found")
+        || error.contains("colima is not installed")
+        || error.contains("colima_path")
+}
+
+fn validate_choice(
+    label: &str,
+    value: Option<String>,
+    allowed: &[&str],
+) -> Result<Option<String>, String> {
+    let Some(value) = sanitize_string_arg(value) else {
+        return Ok(None);
+    };
+
+    if allowed.contains(&value.as_str()) {
+        Ok(Some(value))
+    } else {
+        Err(format!(
+            "Invalid {label} \"{value}\". Expected one of: {}.",
+            allowed.join(", ")
+        ))
+    }
+}
+
+fn build_start_flags(options: ColimaStartArgs) -> Result<Vec<String>, String> {
+    let ColimaStartArgs {
+        profile,
+        cpu,
+        memory,
+        disk,
+        arch,
+        container_runtime,
+        mount_type,
+    } = options;
+    let mut flags = vec!["start".to_string()];
+
+    if let Some(profile) = sanitize_string_arg(profile) {
+        flags.push("--profile".to_string());
+        flags.push(profile);
+    }
+    if let Some(cpu) = cpu {
+        if !(1..=64).contains(&cpu) {
+            return Err("CPU must be between 1 and 64.".to_string());
+        }
+        flags.push("--cpus".to_string());
+        flags.push(cpu.to_string());
+    }
+    if let Some(memory) = memory {
+        if !memory.is_finite() || memory <= 0.0 || memory > 512.0 {
+            return Err("Memory must be greater than 0 and at most 512 GB.".to_string());
+        }
+        flags.push("--memory".to_string());
+        flags.push(memory.to_string());
+    }
+    if let Some(disk) = disk {
+        if !(1..=8192).contains(&disk) {
+            return Err("Disk must be between 1 and 8192 GB.".to_string());
+        }
+        flags.push("--disk".to_string());
+        flags.push(disk.to_string());
+    }
+    if let Some(arch) = validate_choice("architecture", arch, &["aarch64", "x86_64"])? {
+        flags.push("--arch".to_string());
+        flags.push(arch);
+    }
+    if let Some(runtime) = validate_choice(
+        "runtime",
+        container_runtime,
+        &["docker", "containerd", "incus"],
+    )? {
+        flags.push("--runtime".to_string());
+        flags.push(runtime);
+    }
+    if let Some(mount_type) =
+        validate_choice("mount type", mount_type, &["sshfs", "9p", "virtiofs"])?
+    {
+        flags.push("--mount-type".to_string());
+        flags.push(mount_type);
+    }
+
+    Ok(flags)
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
 struct ColimaStartArgs {
     #[serde(default)]
     profile: Option<String>,
     #[serde(default)]
     cpu: Option<usize>,
     #[serde(default)]
-    memory: Option<u64>,
+    memory: Option<f64>,
     #[serde(default)]
     disk: Option<u32>,
     #[serde(default)]
@@ -206,72 +325,73 @@ fn run_blocking_command(mut cmd: Command) -> Result<(), String> {
     Ok(())
 }
 
-fn spawn_update_tray_item<R: tauri::Runtime + 'static>(
-    toggle: MenuItem<R>,
-    status_item: MenuItem<R>,
-) {
-    // Spawn an async task to check status and update the menu items
+fn apply_tray_status(items: &TrayItems, status: &ColimaStatus) {
+    if status.active {
+        let _ = items.toggle.set_text("Stop Colima");
+        let _ = items.toggle.set_enabled(true);
+        let _ = items.status.set_text("Status\t\t\t\t🟢");
+    } else {
+        let _ = items.toggle.set_text("Start Colima");
+        let _ = items.toggle.set_enabled(true);
+        let _ = items.status.set_text("Status\t\t\t\t🔴");
+    }
+    let _ = items.status.set_enabled(false);
+}
+
+fn apply_tray_error(items: &TrayItems, error: &str) {
+    let missing = is_colima_missing_error(error);
+    let _ = items.toggle.set_text(if missing {
+        "Colima not installed — Open App"
+    } else {
+        "Colima unavailable — Open App"
+    });
+    let _ = items.toggle.set_enabled(false);
+    let _ = items.status.set_text(if missing {
+        "Status\t\t\t\t⚪️"
+    } else {
+        "Status\t\t\t\t🟠"
+    });
+    let _ = items.status.set_enabled(false);
+}
+
+fn spawn_update_tray_items(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let items = app
+            .try_state::<TrayItems>()
+            .map(|state| state.inner().clone());
+        let Some(items) = items else {
+            return;
+        };
+
         match get_colima_status().await {
-            Ok(status) => {
-                if status.active {
-                    let _ = toggle.set_text("Stop Colima");
-                    let _ = toggle.set_enabled(true);
-                    let _ = status_item.set_text("Status\t\t\t\t🟢");
-                    let _ = status_item.set_enabled(false);
-                } else {
-                    let _ = toggle.set_text("Start Colima");
-                    let _ = toggle.set_enabled(true);
-                    let _ = status_item.set_text("Status\t\t\t\t🔴");
-                    let _ = status_item.set_enabled(false);
-                }
-            }
-            Err(_) => {
-                let _ = toggle.set_text("Colima not present");
-                let _ = toggle.set_enabled(false);
-                let _ = status_item.set_text("Status\t\t\t\t⚪️");
-                let _ = status_item.set_enabled(false);
-            }
+            Ok(status) => apply_tray_status(&items, &status),
+            Err(error) => apply_tray_error(&items, &error),
         }
     });
 }
 
-#[tauri::command]
-async fn colima_start(args: Option<ColimaStartArgs>) -> Result<(), String> {
-    let args = args.unwrap_or_default();
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
 
-    let profile = sanitize_string_arg(args.profile);
-    let cpu = args.cpu;
-    let memory = args.memory;
-    let disk = args.disk;
-    let arch = sanitize_string_arg(args.arch);
-    let container_runtime = sanitize_string_arg(args.container_runtime);
-    let mount_type = sanitize_string_arg(args.mount_type);
+fn report_tray_error(app: &AppHandle, error: &str) {
+    show_main_window(app);
+    let _ = app.emit("colima-error", error.to_string());
+}
+
+async fn start_colima_operation(
+    args: Option<ColimaStartArgs>,
+    state: &OperationState,
+) -> Result<(), String> {
+    let flags = build_start_flags(args.unwrap_or_default())?;
+    let _guard = state.begin()?;
 
     let mut cmd = build_colima_command()?;
-    cmd.arg("start");
-
-    if let Some(profile) = profile {
-        cmd.arg("--profile").arg(profile);
-    }
-    if let Some(cpu) = cpu {
-        cmd.arg("--cpu").arg(cpu.to_string());
-    }
-    if let Some(memory) = memory {
-        cmd.arg("--memory").arg(memory.to_string());
-    }
-    if let Some(disk) = disk {
-        cmd.arg("--disk").arg(disk.to_string());
-    }
-    if let Some(arch) = arch {
-        cmd.arg("--arch").arg(arch);
-    }
-    if let Some(runtime) = container_runtime {
-        cmd.arg("--runtime").arg(runtime);
-    }
-    if let Some(mount) = mount_type {
-        cmd.arg("--mount-type").arg(mount);
-    }
+    cmd.args(flags);
 
     tauri::async_runtime::spawn_blocking(move || run_blocking_command(cmd))
         .await
@@ -280,11 +400,13 @@ async fn colima_start(args: Option<ColimaStartArgs>) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-async fn colima_stop(args: Option<ColimaStopArgs>) -> Result<(), String> {
+async fn stop_colima_operation(
+    args: Option<ColimaStopArgs>,
+    state: &OperationState,
+) -> Result<(), String> {
     let args = args.unwrap_or_default();
-
     let profile = sanitize_string_arg(args.profile);
+    let _guard = state.begin()?;
 
     let mut cmd = build_colima_command()?;
     cmd.arg("stop");
@@ -300,20 +422,83 @@ async fn colima_stop(args: Option<ColimaStopArgs>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn colima_start(
+    args: Option<ColimaStartArgs>,
+    state: tauri::State<'_, OperationState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let result = start_colima_operation(args, state.inner()).await;
+
+    if result.is_ok() {
+        let _ = app.emit("colima-status-changed", ());
+        spawn_update_tray_items(app.clone());
+    }
+
+    result
+}
+
+#[tauri::command]
+async fn colima_stop(
+    args: Option<ColimaStopArgs>,
+    state: tauri::State<'_, OperationState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let result = stop_colima_operation(args, state.inner()).await;
+
+    if result.is_ok() {
+        let _ = app.emit("colima-status-changed", ());
+        spawn_update_tray_items(app.clone());
+    }
+
+    result
+}
+
+const COLIMA_INSTALL_URL: &str = "https://github.com/abiosoft/colima#installation";
+
+#[tauri::command]
+fn open_install_guide() -> Result<(), String> {
+    Command::new("open")
+        .arg(COLIMA_INSTALL_URL)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the Colima installation guide: {error}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(move |app| {
+            app.manage(OperationState::default());
+
+            let first_run_marker = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|directory| directory.join("first-run-complete"));
+            let first_run = first_run_marker
+                .as_ref()
+                .is_none_or(|marker| !marker.exists());
+
             if let Some(window) = app.get_webview_window("main") {
-                window.hide()?;
+                if first_run {
+                    window.show()?;
+                    let _ = window.set_focus();
+                    if let Some(marker) = first_run_marker {
+                        if let Some(parent) = marker.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(marker, b"1");
+                    }
+                } else {
+                    window.hide()?;
+                }
             }
 
             let open = MenuItem::with_id(app, "open", "Open App", true, None::<&str>)?;
             // Use a tab between label and emoji so the OS places the emoji in a right-aligned column
             let status = MenuItem::with_id(app, "status", "Status\t⚪️", false, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Start Colima", true, None::<&str>)?;
-            let toggle_for_setup = toggle.clone();
-            let status_for_setup = status.clone();
             let separator = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -327,44 +512,70 @@ pub fn run() {
                 .cloned()
                 .ok_or_else(|| "Failed to get app default icon".to_string())?;
 
+            app.manage(TrayItems {
+                toggle: toggle.clone(),
+                status: status.clone(),
+            });
+
             let tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .icon(icon)
+                .icon_as_template(true)
+                .tooltip("Colima Manager")
                 .on_menu_event(move |app, event| {
                     match event.id.as_ref() {
-                        "open" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.unminimize();
-                                let _ = window.set_focus();
-                            }
-                        }
+                        "open" => show_main_window(app),
 
                         "toggle" => {
                             // Disable the item and show a transient label while working
                             let _ = toggle.set_enabled(false);
-                            // Decide action based on current status
                             let toggle_for_task = toggle.clone();
                             let status_for_task = status.clone();
+                            let app_handle = app.clone();
+
                             tauri::async_runtime::spawn(async move {
-                                let toggle = toggle_for_task;
+                                let items = TrayItems {
+                                    toggle: toggle_for_task,
+                                    status: status_for_task,
+                                };
+                                let state = app_handle.state::<OperationState>().inner().clone();
+
                                 match get_colima_status().await {
-                                    Ok(s) => {
-                                        if s.active {
-                                            let _ = toggle.set_text("Stopping...");
-                                            let _ = colima_stop(None).await;
+                                    Ok(current) => {
+                                        let _ = items.toggle.set_text(if current.active {
+                                            "Stopping..."
                                         } else {
-                                            let _ = toggle.set_text("Starting...");
-                                            let _ = colima_start(None).await;
+                                            "Starting..."
+                                        });
+
+                                        let result = if current.active {
+                                            stop_colima_operation(None, &state).await
+                                        } else {
+                                            start_colima_operation(None, &state).await
+                                        };
+
+                                        match result {
+                                            Ok(()) => {
+                                                let _ =
+                                                    app_handle.emit("colima-status-changed", ());
+                                                spawn_update_tray_items(app_handle.clone());
+                                            }
+                                            Err(error) => {
+                                                let _ = items.toggle.set_text(if current.active {
+                                                    "Stop failed — Open App for details"
+                                                } else {
+                                                    "Start failed — Open App for details"
+                                                });
+                                                let _ = items.toggle.set_enabled(true);
+                                                report_tray_error(&app_handle, &error);
+                                            }
                                         }
                                     }
-                                    Err(_) => {
-                                        // If colima not present, keep it disabled with message
+                                    Err(error) => {
+                                        apply_tray_error(&items, &error);
+                                        report_tray_error(&app_handle, &error);
                                     }
                                 }
-
-                                // Refresh label/state after operation
-                                spawn_update_tray_item(toggle.clone(), status_for_task.clone());
                             });
                         }
 
@@ -380,7 +591,7 @@ pub fn run() {
             app.manage(tray);
 
             // Initialize the toggle and status label/state on startup
-            spawn_update_tray_item(toggle_for_setup, status_for_setup);
+            spawn_update_tray_items(app.handle().clone());
 
             Ok(())
         })
@@ -393,7 +604,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_colima_status,
             colima_start,
-            colima_stop
+            colima_stop,
+            open_install_guide
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -471,5 +683,130 @@ mod tests {
     fn rejects_invalid_status_json() {
         assert!(parse_status_json("not json").is_err());
         assert!(parse_status_json(r#"{"cpu": "four"}"#).is_err());
+    }
+
+    #[test]
+    fn builds_start_flags_with_valid_options() {
+        let flags = build_start_flags(ColimaStartArgs {
+            profile: Some("dev".to_string()),
+            cpu: Some(4),
+            memory: Some(8.0),
+            disk: Some(100),
+            arch: Some("aarch64".to_string()),
+            container_runtime: Some("docker".to_string()),
+            mount_type: Some("virtiofs".to_string()),
+        })
+        .expect("valid start options should build flags");
+
+        assert_eq!(
+            flags,
+            vec![
+                "start",
+                "--profile",
+                "dev",
+                "--cpus",
+                "4",
+                "--memory",
+                "8",
+                "--disk",
+                "100",
+                "--arch",
+                "aarch64",
+                "--runtime",
+                "docker",
+                "--mount-type",
+                "virtiofs",
+            ]
+        );
+    }
+
+    #[test]
+    fn defaults_start_flags_without_options() {
+        assert_eq!(
+            build_start_flags(ColimaStartArgs::default()).unwrap(),
+            vec!["start"]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_start_option_values() {
+        let with_cpu = |cpu| ColimaStartArgs {
+            cpu: Some(cpu),
+            ..Default::default()
+        };
+        assert!(build_start_flags(with_cpu(0)).unwrap_err().contains("CPU"));
+        assert!(build_start_flags(with_cpu(65)).unwrap_err().contains("CPU"));
+
+        let with_memory = |memory| ColimaStartArgs {
+            memory: Some(memory),
+            ..Default::default()
+        };
+        assert!(build_start_flags(with_memory(0.0)).is_err());
+        assert!(build_start_flags(with_memory(512.5)).is_err());
+
+        let with_disk = |disk| ColimaStartArgs {
+            disk: Some(disk),
+            ..Default::default()
+        };
+        assert!(build_start_flags(with_disk(0)).is_err());
+        assert!(build_start_flags(with_disk(8193)).is_err());
+
+        let with_arch = |arch: &str| ColimaStartArgs {
+            arch: Some(arch.to_string()),
+            ..Default::default()
+        };
+        assert!(build_start_flags(with_arch("arm64")).is_err());
+        assert!(build_start_flags(with_arch("aarch64")).is_ok());
+
+        let with_runtime = |runtime: &str| ColimaStartArgs {
+            container_runtime: Some(runtime.to_string()),
+            ..Default::default()
+        };
+        assert!(build_start_flags(with_runtime("podman")).is_err());
+
+        let with_mount = |mount_type: &str| ColimaStartArgs {
+            mount_type: Some(mount_type.to_string()),
+            ..Default::default()
+        };
+        assert!(build_start_flags(with_mount("nfs")).is_err());
+    }
+
+    #[test]
+    fn classifies_missing_colima_errors() {
+        assert!(is_colima_missing_error(
+            "Colima executable not found in PATH. Install Colima or set COLIMA_PATH."
+        ));
+        assert!(is_colima_missing_error(
+            "COLIMA_PATH is set but does not point to a valid executable: /tmp/colima"
+        ));
+        assert!(is_colima_missing_error(
+            "Colima is not installed. Please install colima first."
+        ));
+        assert!(!is_colima_missing_error("permission denied"));
+    }
+
+    #[test]
+    fn operation_guard_rejects_overlap_and_recovers() {
+        let state = OperationState::default();
+        let guard = state.begin().expect("first operation should start");
+        assert!(state.begin().is_err());
+        drop(guard);
+        assert!(state.begin().is_ok());
+    }
+
+    #[test]
+    fn serialized_status_matches_the_shared_frontend_fixture() {
+        let status = ColimaStatus {
+            active: true,
+            container_runtime: Some("docker".to_string()),
+            cpu: Some(4),
+            memory: Some("8 GB".to_string()),
+            disk: Some("100 GB".to_string()),
+        };
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/fixtures/colima-status.json"))
+                .expect("shared fixture should be valid JSON");
+
+        assert_eq!(serde_json::to_value(status).unwrap(), fixture);
     }
 }

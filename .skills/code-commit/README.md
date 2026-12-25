@@ -34,8 +34,8 @@ repository.
 `.husky/pre-commit` runs `npx lint-staged` on staged `src/**/*.{ts,tsx}` files
 (ESLint auto-fix, Prettier write, then checks), followed by `pnpm verify` — the
 same pipeline as the Dockerfile/CI: full lint/check, production build, Rust
-format check, Clippy with `-D warnings`, `cargo check`, and
-`pnpm tauri build --no-bundle`.
+format check, Clippy with `-D warnings`, `cargo check`, `cargo test`, the
+Vitest frontend suite, and `pnpm tauri build --no-bundle`.
 
 lint-staged can modify and re-stage files. Review any fixes. If the hook fails,
 fix the root cause in scope (run `cargo fmt --manifest-path

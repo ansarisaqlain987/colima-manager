@@ -1,0 +1,7 @@
+{
+  "active": true,
+  "container_runtime": "docker",
+  "cpu": 4,
+  "memory": "8 GB",
+  "disk": "100 GB"
+}

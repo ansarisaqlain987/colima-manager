@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-25, based on `main` @ `5196f38`.
+**Documentation snapshot:** 2026-12-25, based on `main` @ `01d9233`.
 
 ## Read in this order
 
@@ -33,13 +33,17 @@ belongs, and what to run after making a change.
   [Colima](https://github.com/colima-dev/colima) VM.
 - Built with **Tauri 2**: a React 19 + TypeScript 5.8 + Vite 7 frontend in
   `src/`, and a Rust backend in `src-tauri/`.
-- The frontend invokes three Rust/Tauri commands: `get_colima_status`,
-  `colima_start`, and `colima_stop`. The backend runs the user's `colima` CLI
-  and returns plain status data or an error string.
-- It is an accessory app (`LSUIElement`): it starts hidden, has no Dock icon,
-  and lives in the menu bar. Closing its window hides it; the tray menu's
-  **Open App** item shows it again.
-- It currently manages the default Colima profile through the UI.
+- The frontend invokes four Rust/Tauri commands: `get_colima_status`,
+  `colima_start`, `colima_stop`, and `open_install_guide`. The backend runs the
+  user's `colima` CLI and returns plain status data or an error string.
+- It is an accessory app (`LSUIElement`): it has no Dock icon and lives in the
+  menu bar. The first launch shows its window; later launches start hidden,
+  and the tray menu's **Open App** item shows the window again. Closing the
+  window hides it.
+- The Start options form supports a profile and other start settings; status,
+  stop, and tray actions still target the default Colima profile.
+- Rust and Vitest tests, including a shared Rust↔TypeScript status fixture,
+  run through `pnpm verify`. See [development.md](development.md#testing).
 
 ## Quick start
 
