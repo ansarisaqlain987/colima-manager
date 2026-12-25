@@ -12,7 +12,7 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code at `main` @ `26160a9` (2026-12-25). Trust the code if
+The docs describe the code based on `main` @ `5196f38` (2026-12-25). Trust the code if
 it differs, then fix the docs in the same change.
 
 ## Mental model
@@ -114,6 +114,12 @@ it differs, then fix the docs in the same change.
 
 ## Guardrails
 
+- **GitHub CLI first.** For every Git or GitHub operation, try `gh` first and
+  use it where it supports the task (PRs, issues, runs, releases, workflows,
+  auth, or `gh api`). Prefer a `gh`-authenticated path over asking for SSH or
+  HTTPS setup. Use another path only when `gh` has no equivalent, and say why.
+  Local-only actions that `gh` does not cover (`git status`, `git diff`,
+  `git add`, `git commit`, branch switching) still use `git`.
 - **Do not commit unless the user explicitly asks.** Do not stage files
   implicitly, and never push.
 - **Never publish a release** or change a draft to public without explicit user
@@ -143,8 +149,8 @@ Before handing work back:
 - [ ] `pnpm verify` passes — the shared pipeline used by the pre-commit hook and
       Dockerfile — plus any targeted checks in
       [development.md](development.md#after-changing-code).
-- [ ] Tests were added or updated when logic changed (currently there is no
-      test suite; say so rather than claiming coverage).
+- [ ] Tests were added or updated when logic changed. Rust unit tests run via
+      `cargo test` (and `pnpm verify`); the frontend has no test runner yet.
 - [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules
       or commands changed.
 - [ ] No generated files, secrets, or `audit/` contents are staged/committed.

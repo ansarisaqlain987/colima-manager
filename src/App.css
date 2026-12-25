@@ -113,6 +113,27 @@ body {
   font-size: 1.25rem;
 }
 
+.error-message {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.btn-error-dismiss {
+  flex: none;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.btn-error-dismiss:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .status-card {
   background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(20px);
@@ -183,6 +204,11 @@ body {
 .status-dot.inactive {
   background: #ef4444;
   box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.2);
+}
+
+.status-dot.unavailable {
+  background: #f59e0b;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.2);
 }
 
 @keyframes pulse {
@@ -433,9 +459,23 @@ body {
   font-weight: 600;
 }
 
+.error-detail {
+  max-width: 28rem;
+  margin: 0.75rem auto 1.25rem;
+  color: #b91c1c;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 @media (prefers-color-scheme: dark) {
   .empty-text {
     color: #aaa;
+  }
+
+  .error-detail {
+    color: #fca5a5;
   }
 }
 

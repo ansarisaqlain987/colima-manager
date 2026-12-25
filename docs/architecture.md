@@ -1,6 +1,6 @@
 # Architecture
 
-**Snapshot:** 2026-12-25, `main` @ `26160a9`.
+**Snapshot:** 2026-12-25, based on `main` @ `5196f38`.
 
 This document describes how the application is wired at this snapshot. Update
 it whenever a command, data flow, lifecycle rule, or security boundary changes.
@@ -26,10 +26,10 @@ React UI (App.tsx)
 Tauri commands in src-tauri/src/lib.rs
    │  spawn_blocking(Command::new(resolved colima))
    ▼
-colima status / colima show --json / colima start / colima stop
+colima status --json / colima start / colima stop
    │  stdout + stderr
    ▼
-Rust structs / Result<_, String> ──► React state / error banner
+Rust structs / Result<_, String> ──► React status state / action error banner
 ```
 
 The tray menu is built in Rust. Its **Start/Stop Colima** item can call the
@@ -45,15 +45,15 @@ same command functions without involving the React UI.
    schedules an initial status check to set the tray labels.
 3. The tray menu contains **Open App**, a disabled **Status** item, a
    **Start Colima** / **Stop Colima** toggle, and **Quit**.
-4. `Open App` shows, unminimizes, and focuses the window. `Quit` sets the
-   process's exit flag and exits.
+4. `Open App` shows, unminimizes, and focuses the window. `Quit` calls
+   `app.exit(0)`.
 5. The toggle disables itself, re-checks status in an async task, runs start or
    stop, then refreshes the tray labels. It does not show a window.
 6. `CloseRequested` on a window is intercepted: the close is prevented and the
    window is hidden instead. The app keeps running in the menu bar.
-7. `RunEvent::ExitRequested` is prevented unless the tray's Quit handler set
-   the exit flag. At this snapshot, tray **Quit** is therefore the normal exit
-   path.
+
+Other normal quit paths, such as Cmd+Q or OS-initiated termination, are not
+intercepted.
 
 The app declares itself as a macOS accessory application (`LSUIElement` in
 [`src-tauri/Info.plist`](../src-tauri/Info.plist)): it has no Dock icon. On
@@ -73,29 +73,34 @@ first launch the window is hidden, so the tray icon is the entry point.
 
 ### State in `App.tsx`
 
-| State                            | Purpose                                                                            |
-| -------------------------------- | ---------------------------------------------------------------------------------- |
-| `status: ColimaStatus \| null`   | Last successful result from `get_colima_status`.                                   |
-| `loading: boolean`               | Initial status request still running. Shows a full-page loading state.             |
-| `actionLoading` + `activeAction` | A `start` or `stop` command is in flight and which button should show its spinner. |
-| `error: string \| null`          | Latest status or action error; rendered in the error banner.                       |
+| State                            | Purpose                                                                                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `statusState`                    | Discriminated union: `loading`, `ready` with a `ColimaStatus`, or `unavailable` with a message.                                                |
+| `actionLoading` + `activeAction` | A `start` or `stop` command is in flight and which button should show its spinner.                                                             |
+| `actionError: string \| null`    | Persistent error from the latest start/stop action. It is cleared only by the Dismiss button or when the next action starts, not by a refresh. |
 
-`fetchStatus()` invokes `get_colima_status` and updates `status`/`error`.
-It runs on mount, when the user refreshes, and after every action.
+`fetchStatus()` invokes `get_colima_status`. On success it sets `ready`; on
+failure it replaces the status with `unavailable` and the error message (stale
+data is not shown). It runs on mount, when the user refreshes, and after every
+action. It never clears `actionError`.
 
-`handleAction(action)` invokes `` `colima_${action}` `` (that is,
-`colima_start` or `colima_stop`) with no arguments, then calls `fetchStatus()`
-in its `finally` block.
+`handleAction(action)` clears `actionError`, invokes `` `colima_${action}` ``
+(that is, `colima_start` or `colima_stop`) with no arguments, records a failure
+in `actionError`, then calls `fetchStatus()` in its `finally` block.
 
 ### Rendering
 
-- While `loading` is true: full-page spinner with "Checking Colima status...".
-- Otherwise: title, optional error banner, and one status card.
+- While `statusState.kind === 'loading'`: full-page spinner with "Checking
+  Colima status...".
+- Otherwise: title, an optional action-error banner with a Dismiss button, and
+  one status card.
 - `status.active === true`: status dot says **Running**, the **Stop** button is
   shown, and four spec tiles may show CPUs, Memory, Disk, and Runtime. Missing
   values show `—`; the Runtime tile is omitted when `container_runtime` is null.
-- `!status.active`: status says **Stopped**, **Start** is shown, and a hint
-  says to click Start.
+- Ready status with `active === false`: status says **Stopped**, **Start** is
+  shown, and a hint says to click Start.
+- `statusState.kind === 'unavailable'`: status says **Unavailable**, Start/Stop
+  are not shown, and the card shows the error detail with a **Retry** button.
 - A refresh icon sits in the card header, a **Refresh Status** button sits in
   the running card body, and a **Refresh Status** text link sits in the footer.
 
@@ -107,11 +112,11 @@ processes, opens sockets, or reads files itself.
 [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) defines the commands and
 registers them with `tauri::generate_handler![...]`.
 
-| Command             | Arguments                  | What it runs                                                                  | Returns                        |
-| ------------------- | -------------------------- | ----------------------------------------------------------------------------- | ------------------------------ |
-| `get_colima_status` | none                       | `colima status`, then `colima show --json` when it detects a running instance | `Result<ColimaStatus, String>` |
-| `colima_start`      | optional `ColimaStartArgs` | `colima start` plus any supplied flags                                        | `Result<(), String>`           |
-| `colima_stop`       | optional `ColimaStopArgs`  | `colima stop` plus optional `--profile`                                       | `Result<(), String>`           |
+| Command             | Arguments                  | What it runs                            | Returns                        |
+| ------------------- | -------------------------- | --------------------------------------- | ------------------------------ |
+| `get_colima_status` | none                       | `colima status --json`                  | `Result<ColimaStatus, String>` |
+| `colima_start`      | optional `ColimaStartArgs` | `colima start` plus any supplied flags  | `Result<(), String>`           |
+| `colima_stop`       | optional `ColimaStopArgs`  | `colima stop` plus optional `--profile` | `Result<(), String>`           |
 
 All three commands are `async` and hand blocking process work to
 `tauri::async_runtime::spawn_blocking`, so the Tauri event loop is not blocked
@@ -119,18 +124,17 @@ while Colima runs.
 
 ### Status flow
 
-1. `get_colima_status` runs `colima status` and inspects its output. Output is
-   taken from stdout when non-empty, otherwise from stderr.
-2. It considers the VM active when that text equals `running` or contains
-   `colima is running`.
-3. When active, it runs `colima show --json` and deserializes the result into
-   `ColimaConfig`:
-   - `container.runtime` becomes `container_runtime`.
-   - top-level `cpu`, `memory`, and `disk` become the resource fields. The
-     `memory` and `disk` numbers are formatted as `GB` when at least 1,
-     otherwise as `MB` after multiplying by 1024.
-4. If the details command fails or the JSON does not deserialize, the resource
-   fields stay `None`; the command still returns an `Ok(ColimaStatus)`.
+1. `get_colima_status` runs `colima status --json`.
+2. A zero exit status means the instance is running. The JSON is deserialized
+   into `ColimaStatusJson`; `runtime` becomes `container_runtime`, and top-level
+   `cpu`, `memory`, and `disk` become the resource fields. Memory and disk are
+   byte counts and are formatted for display (for example, `2 GB`).
+3. A non-zero exit is treated as a stopped instance only when stdout or stderr
+   contains the known `is not running` message. The command then returns
+   `ColimaStatus { active: false, ... }`.
+4. Any other failure, invalid JSON, or missing status JSON is returned as an
+   error and presented as an unavailable state in the UI. Missing or zero
+   optional resource fields remain `None` and render as `—`.
 
 The serialized Rust field names are already snake_case, which is why the
 frontend uses the same names. See [Data shapes](#data-shapes).
@@ -230,7 +234,7 @@ changing it:
 - The dashboard, status calls, and tray toggle all operate on the default
   Colima profile. Start/stop accept an optional `profile`, but the UI never
   sends one.
-- Status details are read from `colima show --json` (see the flow above).
+- Status details are read from `colima status --json` (see the flow above).
 - Status is fetched on mount, on manual refresh, and after window actions;
   there is no polling or focus-based refresh.
 - The app starts hidden and must be shown from the tray.
