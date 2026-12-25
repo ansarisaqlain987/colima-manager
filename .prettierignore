@@ -3,3 +3,6 @@ dist
 src-tauri/target
 src-tauri/dist
 *.local
+
+# Captured `colima list --json` output is newline-delimited JSON, not one JSON value.
+src/fixtures/colima-list.json

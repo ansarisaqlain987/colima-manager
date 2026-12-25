@@ -12,27 +12,34 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `b4eba9b` (2026-12-25). Trust the code if
+The docs describe the code based on `main` @ `f9af90d` (2026-12-26). Trust the code if
 it differs, then fix the docs in the same change.
 
 ## Mental model
 
-- React 19 + TypeScript UI in `src/App.tsx` (styles in `src/App.css`). The
-  `useColima` hook owns status/action state; shared types and form parsing live
-  in `src/lib/colima.ts`.
+- React 19 + TypeScript UI in `src/App.tsx` + `src/components/` (styles in
+  `src/App.css`). The `useColima` hook owns status/profile/diagnostic/action
+  state; shared types and pure helpers live in `src/lib/colima.ts`.
 - Tauri 2 + Rust host in `src-tauri/src/lib.rs` (pure CLI helpers in
   `src-tauri/src/cli.rs`); `main.rs` is only bootstrap.
-- Four registered commands: `get_colima_status`, `colima_start`, `colima_stop`,
-  and `open_install_guide`.
+- Nine registered commands: `get_colima_status`, `list_colima_profiles`,
+  `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
+  `colima_start`, `colima_stop`, `open_install_guide`, and
+  `open_update_guide`.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem itself.
+- The selected profile is shared by window/tray and persisted in the app config
+  directory. Profile cards come from `colima list --json` (NDJSON or array).
 - Start/stop output is streamed as `colima-operation-output` events into the
-  window's Activity log. Failures include exit status and both streams; a
-  30-minute timeout kills a stuck operation.
+  window's Activity log; started/finished events carry action and profile.
+  Failures include exit status and both streams; a 30-minute timeout kills a
+  stuck operation and cancellation sets a flag the runner checks.
 - The app is a macOS menu-bar accessory app: first launch shows the window;
   later launches start hidden and use the tray menu. Window close hides.
 - Both frontend and backend rely on a shared shape:
   `active`, `container_runtime`, `cpu`, `memory`, `disk`.
+- Profile-list JSON is normalized to `ColimaProfile`; its captured fixture is
+  `src/fixtures/colima-list.json`. Health data is `ColimaDiagnostics`.
 
 ## Invariants — do not break these
 
@@ -60,6 +67,11 @@ it differs, then fix the docs in the same change.
 - **Operations are serialized.** Start/stop paths and the tray toggle must go
   through the shared `OperationState` guard so overlapping operations get
   rejected cleanly.
+- **Selected profile is one source of truth.** Persist and update it through
+  `SelectedProfile`; window, tray status, and tray start/stop must use it.
+- **Diagnostics are best-effort.** `get_diagnostics` must return partial
+  health data (path/version/profile errors as fields) rather than failing as a
+  whole just because Colima is missing.
 
 ## Common task recipes
 
@@ -95,11 +107,15 @@ it differs, then fix the docs in the same change.
 4. Update the data-shape table in [architecture.md](architecture.md).
 5. Run both contract tests (Rust serialization + TypeScript keys) and verify
    the actual UI states.
+6. If list JSON changes, update `ColimaProfileJson`/`ColimaProfile`,
+   `src/fixtures/colima-list.json`, the TypeScript interface, and its parser
+   test together.
 
 ### Add or change UI state
 
 1. Put data/command state and effects in `src/hooks/useColima.ts`; keep small
-   view-only state in `src/App.tsx`. Share types in `src/lib/colima.ts`.
+   view/state wiring in `src/App.tsx` and reusable presentation in
+   `src/components/`. Share types in `src/lib/colima.ts`.
 2. Keep loading, error, and empty states distinct in the render tree.
 3. Keep both light and dark CSS working (`prefers-color-scheme`); preserve
    live regions, focus-visible outlines, narrow-width rules, and reduced-motion
@@ -110,10 +126,12 @@ it differs, then fix the docs in the same change.
 ### Change tray or window lifecycle
 
 1. The relevant setup is in `src-tauri/src/lib.rs` (`run`, `OperationState`,
-   stored `TrayItems`, the tray builder, and `.on_window_event`).
+   `SelectedProfile`, stored `TrayItems`, the tray builder, and
+   `.on_window_event`).
 2. Keep the frontend and tray behavior consistent when both can trigger the
-   same state change; use the `colima-status-changed`, `colima-error`, and
-   `colima-operation-output` events rather than duplicating state logic.
+   same state change; use the `colima-status-changed`, `colima-error`,
+   `colima-operation-output`, and operation started/finished events rather than
+   duplicating state logic. Tray actions must use the selected profile.
 3. Verify window close hides to tray, tray actions refresh the window, and
    tray failures show the window and emit an error.
 4. Update [architecture.md](architecture.md).

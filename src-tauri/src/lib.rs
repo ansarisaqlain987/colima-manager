@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,8 +16,9 @@ use tauri::{
 mod cli;
 
 use cli::{
-    build_colima_command, build_start_flags, is_colima_missing_error, is_not_running_message,
-    parse_status_json, sanitize_string_arg, ColimaStartArgs, ColimaStatus, ColimaStopArgs,
+    build_colima_command, build_start_flags, inspect_colima_path, is_colima_missing_error,
+    is_not_running_message, parse_profile_list_json, parse_status_json, sanitize_string_arg,
+    ColimaExecutableInfo, ColimaProfile, ColimaStartArgs, ColimaStatus, ColimaStopArgs,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -33,10 +35,12 @@ struct OperationOutputPayload {
 #[derive(Clone, Default)]
 struct OperationState {
     busy: Arc<AtomicBool>,
+    cancel_requested: Arc<AtomicBool>,
 }
 
 struct OperationGuard {
     busy: Arc<AtomicBool>,
+    cancel_requested: Arc<AtomicBool>,
 }
 
 impl OperationState {
@@ -45,13 +49,28 @@ impl OperationState {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| OperationGuard {
                 busy: Arc::clone(&self.busy),
+                cancel_requested: Arc::clone(&self.cancel_requested),
             })
             .map_err(|_| "Another Colima operation is already in progress.".to_string())
+    }
+
+    fn request_cancel(&self) -> bool {
+        if self.busy.load(Ordering::Acquire) {
+            self.cancel_requested.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel_requested)
     }
 }
 
 impl Drop for OperationGuard {
     fn drop(&mut self) {
+        self.cancel_requested.store(false, Ordering::Release);
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -62,10 +81,123 @@ struct TrayItems {
     status: MenuItem<Wry>,
 }
 
-#[tauri::command]
-async fn get_colima_status() -> Result<ColimaStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+#[derive(Debug, serde::Serialize)]
+struct ColimaProfileList {
+    profiles: Vec<ColimaProfile>,
+    selected_profile: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ColimaDiagnostics {
+    app_version: String,
+    platform: String,
+    executable: ColimaExecutableInfo,
+    version: Option<String>,
+    version_error: Option<String>,
+    default_profile: Option<ColimaProfile>,
+    profiles_error: Option<String>,
+    selected_profile: String,
+}
+
+#[derive(Clone)]
+struct SelectedProfile {
+    name: Arc<Mutex<String>>,
+    file: Option<PathBuf>,
+}
+
+fn normalize_profile_name(value: &str) -> Result<String, String> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("Profile name cannot be empty.".to_string());
+    }
+    if name.chars().count() > 64 {
+        return Err("Profile name must be at most 64 characters.".to_string());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Profile name cannot contain control characters.".to_string());
+    }
+    if name.starts_with('-') {
+        return Err("Profile name cannot start with '-'.".to_string());
+    }
+    Ok(name.to_string())
+}
+
+impl SelectedProfile {
+    fn load(file: Option<PathBuf>) -> Self {
+        let stored = file
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|value| normalize_profile_name(&value).ok())
+            .unwrap_or_else(|| "default".to_string());
+
+        Self {
+            name: Arc::new(Mutex::new(stored)),
+            file,
+        }
+    }
+
+    fn name(&self) -> String {
+        self.name
+            .lock()
+            .map(|name| name.clone())
+            .unwrap_or_else(|_| "default".to_string())
+    }
+
+    fn set(&self, value: &str) -> Result<(), String> {
+        let name = normalize_profile_name(value)?;
+
+        if let Some(path) = &self.file {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("Could not save the selected profile: {error}"))?;
+            }
+            std::fs::write(path, format!("{name}\n"))
+                .map_err(|error| format!("Could not save the selected profile: {error}"))?;
+        }
+
+        let mut guard = self
+            .name
+            .lock()
+            .map_err(|_| "Selected-profile state is unavailable.".to_string())?;
+        *guard = name;
+        Ok(())
+    }
+}
+
+fn resolve_selected_profile(profiles: &[ColimaProfile], requested: &str) -> String {
+    if profiles.is_empty() {
+        return requested.to_string();
+    }
+    if profiles.iter().any(|profile| profile.name == requested) {
+        return requested.to_string();
+    }
+    if profiles.iter().any(|profile| profile.name == "default") {
+        return "default".to_string();
+    }
+    profiles
+        .first()
+        .map(|profile| profile.name.clone())
+        .unwrap_or_else(|| requested.to_string())
+}
+
+#[derive(Clone, serde::Serialize)]
+struct OperationStartedPayload {
+    action: &'static str,
+    profile: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct OperationFinishedPayload {
+    action: &'static str,
+    profile: String,
+    success: bool,
+}
+
+async fn get_colima_status_for(profile: String) -> Result<ColimaStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let output = build_colima_command()?
+            .arg("--profile")
+            .arg(&profile)
             .args(["status", "--json"])
             .output()
             .map_err(|e| {
@@ -97,6 +229,143 @@ async fn get_colima_status() -> Result<ColimaStatus, String> {
     })
     .await
     .map_err(|e| format!("Failed to run get_colima_status: {}", e))?
+}
+
+#[tauri::command]
+async fn get_colima_status(
+    profile: Option<String>,
+    selected: tauri::State<'_, SelectedProfile>,
+) -> Result<ColimaStatus, String> {
+    let profile = sanitize_string_arg(profile).unwrap_or_else(|| selected.name());
+    get_colima_status_for(profile).await
+}
+
+fn load_colima_profiles() -> Result<Vec<ColimaProfile>, String> {
+    let output = build_colima_command()?
+        .args(["list", "--json"])
+        .output()
+        .map_err(|error| format!("Failed to execute colima list: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if !output.status.success() {
+        return Err(format_command_failure(
+            "list",
+            output.status.code(),
+            &stdout,
+            &stderr,
+        ));
+    }
+
+    parse_profile_list_json(&stdout)
+}
+
+#[tauri::command]
+async fn list_colima_profiles(
+    selected: tauri::State<'_, SelectedProfile>,
+    app: AppHandle,
+) -> Result<ColimaProfileList, String> {
+    let requested = selected.name();
+    let profiles = tauri::async_runtime::spawn_blocking(load_colima_profiles)
+        .await
+        .map_err(|error| format!("Failed to list Colima profiles: {error}"))??;
+    let selected_profile = resolve_selected_profile(&profiles, &requested);
+
+    if selected_profile != requested {
+        let _ = selected.set(&selected_profile);
+        spawn_update_tray_items(app);
+    }
+
+    Ok(ColimaProfileList {
+        profiles,
+        selected_profile,
+    })
+}
+
+#[tauri::command]
+fn set_selected_profile(
+    profile: String,
+    selected: tauri::State<'_, SelectedProfile>,
+    app: AppHandle,
+) -> Result<(), String> {
+    selected.set(&profile)?;
+    spawn_update_tray_items(app);
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_colima_operation(state: tauri::State<'_, OperationState>) -> bool {
+    state.request_cancel()
+}
+
+fn collect_diagnostics(selected_profile: String) -> ColimaDiagnostics {
+    let executable = inspect_colima_path();
+    let (version, version_error) = match &executable.path {
+        Some(path) => match Command::new(path).arg("version").output() {
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+
+                if output.status.success() {
+                    let version = stdout
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(String::from);
+                    let error = version
+                        .is_none()
+                        .then(|| "colima version returned no output.".to_string());
+                    (version, error)
+                } else {
+                    (
+                        None,
+                        Some(format_command_failure(
+                            "version",
+                            output.status.code(),
+                            &stdout,
+                            &stderr,
+                        )),
+                    )
+                }
+            }
+            Err(error) => (
+                None,
+                Some(format!("Failed to execute colima version: {error}")),
+            ),
+        },
+        None => (None, None),
+    };
+
+    let (default_profile, profiles_error) = match load_colima_profiles() {
+        Ok(profiles) => (
+            profiles
+                .into_iter()
+                .find(|profile| profile.name == "default"),
+            None,
+        ),
+        Err(error) => (None, Some(error)),
+    };
+
+    ColimaDiagnostics {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        executable,
+        version,
+        version_error,
+        default_profile,
+        profiles_error,
+        selected_profile,
+    }
+}
+
+#[tauri::command]
+async fn get_diagnostics(
+    selected: tauri::State<'_, SelectedProfile>,
+) -> Result<ColimaDiagnostics, String> {
+    let selected_profile = selected.name();
+    tauri::async_runtime::spawn_blocking(move || collect_diagnostics(selected_profile))
+        .await
+        .map_err(|error| format!("Failed to run diagnostics: {error}"))
 }
 
 fn append_command_output(message: &mut String, stdout: &str, stderr: &str) {
@@ -140,6 +409,14 @@ fn format_command_timeout(action: &str, timeout: Duration, stdout: &str, stderr:
     message
 }
 
+fn format_command_cancelled(action: &str, stdout: &str, stderr: &str) -> String {
+    let mut message = format!(
+        "Colima {action} was cancelled. The operation may be incomplete; inspect the profile and run colima delete if cleanup is needed."
+    );
+    append_command_output(&mut message, stdout, stderr);
+    message
+}
+
 fn push_captured_line(lines: &mut Vec<String>, line: String) {
     if lines.len() == MAX_CAPTURE_LINES {
         lines.remove(0);
@@ -174,16 +451,24 @@ fn run_operation_command(
     cmd: Command,
     action: &'static str,
     app: &AppHandle,
+    cancel_requested: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    run_operation_command_with_timeout(cmd, action, OPERATION_TIMEOUT, |payload| {
-        let _ = app.emit(OPERATION_OUTPUT_EVENT, payload);
-    })
+    run_operation_command_with_timeout(
+        cmd,
+        action,
+        OPERATION_TIMEOUT,
+        cancel_requested,
+        |payload| {
+            let _ = app.emit(OPERATION_OUTPUT_EVENT, payload);
+        },
+    )
 }
 
 fn run_operation_command_with_timeout<F>(
     mut cmd: Command,
     action: &'static str,
     timeout: Duration,
+    cancel_requested: Arc<AtomicBool>,
     mut emit: F,
 ) -> Result<(), String>
 where
@@ -239,8 +524,15 @@ where
     let mut stderr_lines = Vec::new();
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let mut cancelled = false;
 
     loop {
+        if cancel_requested.load(Ordering::Acquire) {
+            cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+
         if Instant::now() >= deadline {
             timed_out = true;
             let _ = child.kill();
@@ -261,7 +553,7 @@ where
         }
     }
 
-    if timed_out {
+    if timed_out || cancelled {
         let _ = child.wait();
         let _ = stdout_handle.join();
         let _ = stderr_handle.join();
@@ -277,12 +569,13 @@ where
             );
         }
 
-        return Err(format_command_timeout(
-            action,
-            timeout,
-            &stdout_lines.join("\n"),
-            &stderr_lines.join("\n"),
-        ));
+        let stdout = stdout_lines.join("\n");
+        let stderr = stderr_lines.join("\n");
+        return Err(if cancelled {
+            format_command_cancelled(action, &stdout, &stderr)
+        } else {
+            format_command_timeout(action, timeout, &stdout, &stderr)
+        });
     }
 
     let status = child
@@ -303,20 +596,20 @@ where
     }
 }
 
-fn apply_tray_status(items: &TrayItems, status: &ColimaStatus) {
+fn apply_tray_status(items: &TrayItems, status: &ColimaStatus, profile: &str) {
     if status.active {
         let _ = items.toggle.set_text("Stop Colima");
         let _ = items.toggle.set_enabled(true);
-        let _ = items.status.set_text("Status\t\t\t\t🟢");
+        let _ = items.status.set_text(format!("Status ({profile})\t\t\t🟢"));
     } else {
         let _ = items.toggle.set_text("Start Colima");
         let _ = items.toggle.set_enabled(true);
-        let _ = items.status.set_text("Status\t\t\t\t🔴");
+        let _ = items.status.set_text(format!("Status ({profile})\t\t\t🔴"));
     }
     let _ = items.status.set_enabled(false);
 }
 
-fn apply_tray_error(items: &TrayItems, error: &str) {
+fn apply_tray_error(items: &TrayItems, error: &str, profile: &str) {
     let missing = is_colima_missing_error(error);
     let _ = items.toggle.set_text(if missing {
         "Colima not installed — Open App"
@@ -324,11 +617,10 @@ fn apply_tray_error(items: &TrayItems, error: &str) {
         "Colima unavailable — Open App"
     });
     let _ = items.toggle.set_enabled(false);
-    let _ = items.status.set_text(if missing {
-        "Status\t\t\t\t⚪️"
-    } else {
-        "Status\t\t\t\t🟠"
-    });
+    let _ = items.status.set_text(format!(
+        "Status ({profile})\t\t\t{}",
+        if missing { "⚪️" } else { "🟠" }
+    ));
     let _ = items.status.set_enabled(false);
 }
 
@@ -340,10 +632,14 @@ fn spawn_update_tray_items(app: AppHandle) {
         let Some(items) = items else {
             return;
         };
+        let profile = app
+            .try_state::<SelectedProfile>()
+            .map(|state| state.name())
+            .unwrap_or_else(|| "default".to_string());
 
-        match get_colima_status().await {
-            Ok(status) => apply_tray_status(&items, &status),
-            Err(error) => apply_tray_error(&items, &error),
+        match get_colima_status_for(profile.clone()).await {
+            Ok(status) => apply_tray_status(&items, &status, &profile),
+            Err(error) => apply_tray_error(&items, &error, &profile),
         }
     });
 }
@@ -366,20 +662,42 @@ async fn start_colima_operation(
     state: &OperationState,
     app: &AppHandle,
 ) -> Result<(), String> {
-    let flags = build_start_flags(args.unwrap_or_default())?;
-    let _guard = state.begin()?;
-
+    let options = args.unwrap_or_default();
+    let profile =
+        sanitize_string_arg(options.profile.clone()).unwrap_or_else(|| "default".to_string());
+    let flags = build_start_flags(options)?;
     let mut cmd = build_colima_command()?;
+    let _guard = state.begin()?;
+    let _ = app.emit(
+        "colima-operation-started",
+        OperationStartedPayload {
+            action: "start",
+            profile: profile.clone(),
+        },
+    );
+
     cmd.args(flags);
 
     let app_for_task = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        run_operation_command(cmd, "start", &app_for_task)
+    let cancel_requested = state.cancellation_flag();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        run_operation_command(cmd, "start", &app_for_task, cancel_requested)
     })
     .await
-    .map_err(|e| format!("Failed to run colima start: {}", e))??;
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("Failed to run colima start: {error}")),
+    };
+    let _ = app.emit(
+        "colima-operation-finished",
+        OperationFinishedPayload {
+            action: "start",
+            profile,
+            success: result.is_ok(),
+        },
+    );
 
-    Ok(())
+    result
 }
 
 async fn stop_colima_operation(
@@ -388,31 +706,53 @@ async fn stop_colima_operation(
     app: &AppHandle,
 ) -> Result<(), String> {
     let args = args.unwrap_or_default();
-    let profile = sanitize_string_arg(args.profile);
-    let _guard = state.begin()?;
-
+    let profile = sanitize_string_arg(args.profile).unwrap_or_else(|| "default".to_string());
     let mut cmd = build_colima_command()?;
-    cmd.arg("stop");
+    let _guard = state.begin()?;
+    let _ = app.emit(
+        "colima-operation-started",
+        OperationStartedPayload {
+            action: "stop",
+            profile: profile.clone(),
+        },
+    );
 
-    if let Some(profile) = profile {
-        cmd.arg("--profile").arg(profile);
-    }
+    cmd.arg("--profile").arg(&profile).arg("stop");
 
     let app_for_task = app.clone();
-    tauri::async_runtime::spawn_blocking(move || run_operation_command(cmd, "stop", &app_for_task))
-        .await
-        .map_err(|e| format!("Failed to run colima stop: {}", e))??;
+    let cancel_requested = state.cancellation_flag();
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        run_operation_command(cmd, "stop", &app_for_task, cancel_requested)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("Failed to run colima stop: {error}")),
+    };
+    let _ = app.emit(
+        "colima-operation-finished",
+        OperationFinishedPayload {
+            action: "stop",
+            profile,
+            success: result.is_ok(),
+        },
+    );
 
-    Ok(())
+    result
 }
 
 #[tauri::command]
 async fn colima_start(
     args: Option<ColimaStartArgs>,
     state: tauri::State<'_, OperationState>,
+    selected: tauri::State<'_, SelectedProfile>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let result = start_colima_operation(args, state.inner(), &app).await;
+    let mut args = args.unwrap_or_default();
+    if sanitize_string_arg(args.profile.clone()).is_none() {
+        args.profile = Some(selected.name());
+    }
+    let result = start_colima_operation(Some(args), state.inner(), &app).await;
 
     if result.is_ok() {
         let _ = app.emit("colima-status-changed", ());
@@ -426,9 +766,14 @@ async fn colima_start(
 async fn colima_stop(
     args: Option<ColimaStopArgs>,
     state: tauri::State<'_, OperationState>,
+    selected: tauri::State<'_, SelectedProfile>,
     app: AppHandle,
 ) -> Result<(), String> {
-    let result = stop_colima_operation(args, state.inner(), &app).await;
+    let mut args = args.unwrap_or_default();
+    if sanitize_string_arg(args.profile.clone()).is_none() {
+        args.profile = Some(selected.name());
+    }
+    let result = stop_colima_operation(Some(args), state.inner(), &app).await;
 
     if result.is_ok() {
         let _ = app.emit("colima-status-changed", ());
@@ -439,6 +784,7 @@ async fn colima_stop(
 }
 
 const COLIMA_INSTALL_URL: &str = "https://github.com/abiosoft/colima#installation";
+const COLIMA_UPDATE_URL: &str = "https://colima.run/docs/installation/#updating-colima";
 
 #[tauri::command]
 fn open_install_guide() -> Result<(), String> {
@@ -449,11 +795,26 @@ fn open_install_guide() -> Result<(), String> {
         .map_err(|error| format!("Could not open the Colima installation guide: {error}"))
 }
 
+#[tauri::command]
+fn open_update_guide() -> Result<(), String> {
+    Command::new("open")
+        .arg(COLIMA_UPDATE_URL)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open the Colima update guide: {error}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(move |app| {
             app.manage(OperationState::default());
+            let selected_profile_file = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|directory| directory.join("selected-profile"));
+            app.manage(SelectedProfile::load(selected_profile_file));
 
             let first_run_marker = app
                 .path()
@@ -523,8 +884,9 @@ pub fn run() {
                                     status: status_for_task,
                                 };
                                 let state = app_handle.state::<OperationState>().inner().clone();
+                                let selected = app_handle.state::<SelectedProfile>().inner().name();
 
-                                match get_colima_status().await {
+                                match get_colima_status_for(selected.clone()).await {
                                     Ok(current) => {
                                         let _ = items.toggle.set_text(if current.active {
                                             "Stopping..."
@@ -533,9 +895,24 @@ pub fn run() {
                                         });
 
                                         let result = if current.active {
-                                            stop_colima_operation(None, &state, &app_handle).await
+                                            stop_colima_operation(
+                                                Some(ColimaStopArgs {
+                                                    profile: Some(selected.clone()),
+                                                }),
+                                                &state,
+                                                &app_handle,
+                                            )
+                                            .await
                                         } else {
-                                            start_colima_operation(None, &state, &app_handle).await
+                                            start_colima_operation(
+                                                Some(ColimaStartArgs {
+                                                    profile: Some(selected.clone()),
+                                                    ..Default::default()
+                                                }),
+                                                &state,
+                                                &app_handle,
+                                            )
+                                            .await
                                         };
 
                                         match result {
@@ -556,7 +933,7 @@ pub fn run() {
                                         }
                                     }
                                     Err(error) => {
-                                        apply_tray_error(&items, &error);
+                                        apply_tray_error(&items, &error, &selected);
                                         report_tray_error(&app_handle, &error);
                                     }
                                 }
@@ -587,9 +964,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_colima_status,
+            list_colima_profiles,
+            set_selected_profile,
+            cancel_colima_operation,
+            get_diagnostics,
             colima_start,
             colima_stop,
-            open_install_guide
+            open_install_guide,
+            open_update_guide
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -824,9 +1206,13 @@ mod tests {
         ]);
         let mut payloads = Vec::new();
 
-        run_operation_command_with_timeout(command, "start", Duration::from_secs(5), |payload| {
-            payloads.push(payload)
-        })
+        run_operation_command_with_timeout(
+            command,
+            "start",
+            Duration::from_secs(5),
+            Arc::new(AtomicBool::new(false)),
+            |payload| payloads.push(payload),
+        )
         .expect("child should exit successfully");
 
         let stdout: Vec<&str> = payloads
@@ -850,9 +1236,14 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", r#"printf 'out\n'; printf 'err\n' >&2; exit 3"#]);
 
-        let error =
-            run_operation_command_with_timeout(command, "stop", Duration::from_secs(5), |_| {})
-                .unwrap_err();
+        let error = run_operation_command_with_timeout(
+            command,
+            "stop",
+            Duration::from_secs(5),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap_err();
 
         assert!(error.starts_with("Colima stop failed with exit code 3."));
         assert!(error.contains("stdout:\nout"));
@@ -869,12 +1260,40 @@ mod tests {
             command,
             "start",
             Duration::from_millis(500),
+            Arc::new(AtomicBool::new(false)),
             |_| {},
         )
         .unwrap_err();
 
         assert!(error.starts_with("Colima start timed out after 1 second."));
         assert!(error.contains("stdout:\npartial"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn runner_cancellation_stops_child_and_warns() {
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"printf 'started\n'; exec sleep 5"#]);
+        let cancel_requested = Arc::new(AtomicBool::new(false));
+        let cancel_for_timer = Arc::clone(&cancel_requested);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            cancel_for_timer.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+
+        let error = run_operation_command_with_timeout(
+            command,
+            "start",
+            Duration::from_secs(30),
+            cancel_requested,
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert!(error.starts_with("Colima start was cancelled."));
+        assert!(error.contains("incomplete"));
+        assert!(error.contains("stdout:\nstarted"));
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 
@@ -892,5 +1311,95 @@ mod tests {
                 .expect("shared fixture should be valid JSON");
 
         assert_eq!(serde_json::to_value(status).unwrap(), fixture);
+    }
+
+    #[test]
+    fn parses_newline_delimited_profile_list() {
+        let profiles = parse_profile_list_json(include_str!("../../src/fixtures/colima-list.json"))
+            .expect("captured Colima list output should parse");
+
+        assert_eq!(profiles.len(), 2);
+        let default = &profiles[0];
+        assert_eq!(default.name, "default");
+        assert_eq!(default.status, "Stopped");
+        assert!(!default.active);
+        assert_eq!(default.arch.as_deref(), Some("aarch64"));
+        assert_eq!(default.cpu, Some(2));
+        assert_eq!(default.memory.as_deref(), Some("2 GB"));
+        assert_eq!(default.disk.as_deref(), Some("100 GB"));
+        assert_eq!(default.container_runtime.as_deref(), Some("docker"));
+        assert_eq!(default.kubernetes, None);
+
+        let docker = &profiles[1];
+        assert_eq!(docker.name, "docker");
+        assert_eq!(docker.disk.as_deref(), Some("20 GB"));
+        assert_eq!(docker.container_runtime, None);
+    }
+
+    #[test]
+    fn profile_list_accepts_arrays_empty_output_and_kubernetes_flag() {
+        let profiles = parse_profile_list_json(
+            r#"[{"name":"dev","status":"Running","arch":"x86_64","cpus":4,
+                "memory":8589934592,"disk":107374182400,"runtime":"containerd",
+                "kubernetes":true}]"#,
+        )
+        .expect("array-form profile output should parse");
+
+        assert_eq!(profiles.len(), 1);
+        assert!(profiles[0].active);
+        assert_eq!(profiles[0].kubernetes, Some(true));
+        assert_eq!(profiles[0].container_runtime.as_deref(), Some("containerd"));
+        assert!(parse_profile_list_json(" \n ").unwrap().is_empty());
+        assert!(parse_profile_list_json("not json").is_err());
+    }
+
+    fn profile(name: &str) -> ColimaProfile {
+        ColimaProfile {
+            name: name.to_string(),
+            status: "Stopped".to_string(),
+            active: false,
+            arch: None,
+            cpu: None,
+            memory: None,
+            disk: None,
+            container_runtime: None,
+            kubernetes: None,
+        }
+    }
+
+    #[test]
+    fn normalizes_and_validates_profile_names() {
+        assert_eq!(normalize_profile_name("  dev  ").unwrap(), "dev");
+        assert!(normalize_profile_name("   ").is_err());
+        assert!(normalize_profile_name("-dev").is_err());
+        assert!(normalize_profile_name(&"a".repeat(65)).is_err());
+        assert!(normalize_profile_name("bad\nname").is_err());
+    }
+
+    #[test]
+    fn selected_profile_falls_back_when_missing() {
+        let profiles = vec![profile("dev"), profile("ops")];
+        assert_eq!(resolve_selected_profile(&profiles, "ops"), "ops");
+        assert_eq!(resolve_selected_profile(&profiles, "missing"), "dev");
+        assert_eq!(resolve_selected_profile(&[], "requested"), "requested");
+
+        let with_default = vec![profile("dev"), profile("default")];
+        assert_eq!(
+            resolve_selected_profile(&with_default, "missing"),
+            "default"
+        );
+    }
+
+    #[test]
+    fn cancellation_flag_is_only_accepted_while_busy_and_resets() {
+        let state = OperationState::default();
+        assert!(!state.request_cancel());
+
+        let guard = state.begin().unwrap();
+        assert!(state.request_cancel());
+        assert!(state.cancellation_flag().load(Ordering::Acquire));
+        drop(guard);
+        assert!(!state.cancellation_flag().load(Ordering::Acquire));
+        assert!(!state.request_cancel());
     }
 }

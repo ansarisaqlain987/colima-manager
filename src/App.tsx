@@ -1,33 +1,27 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useColima } from './hooks/useColima';
+import { ActivityPanel } from './components/ActivityPanel';
+import { HealthPanel } from './components/HealthPanel';
+import { ProfileSwitcher } from './components/ProfileSwitcher';
+import { StartOptionsFields } from './components/StartOptionsFields';
 import {
   EMPTY_START_OPTIONS,
   ONBOARDING_STORAGE_KEY,
   errorMessage,
+  formatDiagnostics,
+  formatStartCommandPreview,
+  isColimaMissingError,
+  parseGibLabel,
   parseStartArgs,
+  startOptionsFromProfile,
+  validateProfileName,
+  type ColimaProfile,
+  type ColimaStartArgs,
   type StartOptions,
 } from './lib/colima';
 import './App.css';
 
-const ARCH_OPTIONS = [
-  { value: '', label: 'Colima default' },
-  { value: 'aarch64', label: 'aarch64' },
-  { value: 'x86_64', label: 'x86_64' },
-];
-
-const RUNTIME_OPTIONS = [
-  { value: '', label: 'Colima default' },
-  { value: 'docker', label: 'docker' },
-  { value: 'containerd', label: 'containerd' },
-  { value: 'incus', label: 'incus' },
-];
-
-const MOUNT_OPTIONS = [
-  { value: '', label: 'Colima default' },
-  { value: 'sshfs', label: 'sshfs' },
-  { value: '9p', label: '9p' },
-  { value: 'virtiofs', label: 'virtiofs' },
-];
+const START_OPTIONS_PREFIX = 'colima-manager:start-options:';
 
 function onboardingDismissed(): boolean {
   try {
@@ -37,34 +31,180 @@ function onboardingDismissed(): boolean {
   }
 }
 
+function readStoredStartOptions(profile: string): StartOptions | null {
+  try {
+    const raw = localStorage.getItem(`${START_OPTIONS_PREFIX}${profile}`);
+    if (!raw) return null;
+
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return null;
+
+    const source = parsed as Record<string, unknown>;
+    const options = { ...EMPTY_START_OPTIONS };
+    for (const key of Object.keys(options) as (keyof StartOptions)[]) {
+      const value = source[key];
+      if (typeof value === 'string') options[key] = value;
+    }
+    options.profile = '';
+    return options;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredStartOptions(profile: string, options: StartOptions) {
+  try {
+    localStorage.setItem(`${START_OPTIONS_PREFIX}${profile}`, JSON.stringify({ ...options, profile: '' }));
+  } catch {
+    // Remembering options is best-effort when storage is unavailable.
+  }
+}
+
+function buildStartArgs(options: StartOptions, profile: string): ColimaStartArgs {
+  const parsed = parseStartArgs({ ...options, profile: '' });
+  return { ...(parsed ?? {}), profile };
+}
+
+function previewStartCommand(options: StartOptions, profile: string): string {
+  try {
+    return formatStartCommandPreview(buildStartArgs(options, profile.trim() || '<profile>'));
+  } catch {
+    return 'Fix invalid start options to preview the command.';
+  }
+}
+
+function diskShrinkError(args: ColimaStartArgs, profile: ColimaProfile | null): string | null {
+  if (args.disk === undefined || !profile?.disk) return null;
+  const current = parseGibLabel(profile.disk);
+  if (current !== null && args.disk < current) {
+    return `Disk can only grow. The current disk size is ${profile.disk}.`;
+  }
+  return null;
+}
+
 function App() {
   const {
     statusState,
+    profiles,
+    selectedProfile,
+    refreshing,
     operation,
+    operationStartedAt,
+    cancelling,
     actionError,
     lastChecked,
     operationLog,
+    diagnostics,
+    diagnosticsError,
+    diagnosticsLoading,
     refreshStatus,
+    recheck,
+    selectProfile,
     runAction,
+    cancelOperation,
     dismissActionError,
     reportActionError,
     openInstallGuide,
+    openUpdateGuide,
   } = useColima();
-  const [startOptions, setStartOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
-  const [showWelcome, setShowWelcome] = useState(() => !onboardingDismissed());
 
+  const [startOptions, setStartOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
+  const [newProfileOptions, setNewProfileOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
+  const [newProfileOpen, setNewProfileOpen] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(() => !onboardingDismissed());
+  const loadedOptionsFor = useRef<string | null>(null);
+
+  const profileInfo = profiles.find((profile) => profile.name === selectedProfile) ?? null;
   const busy = operation !== null;
   const starting = operation === 'start';
   const stopping = operation === 'stop';
 
-  const updateStartOption = (key: keyof StartOptions) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    setStartOptions((current) => ({ ...current, [key]: event.target.value }));
+  useEffect(() => {
+    if (!profileInfo || loadedOptionsFor.current === selectedProfile) return;
+    loadedOptionsFor.current = selectedProfile;
+
+    const initial = readStoredStartOptions(selectedProfile) ?? startOptionsFromProfile(profileInfo);
+    setStartOptions({
+      ...initial,
+      arch: profileInfo.arch ?? initial.arch,
+      containerRuntime: profileInfo.container_runtime ?? initial.containerRuntime,
+      profile: '',
+    });
+  }, [profileInfo, selectedProfile]);
+
+  const updateStartOption = (field: keyof StartOptions, value: string) => {
+    setStartOptions((current) => {
+      const next = { ...current, [field]: value };
+      writeStoredStartOptions(selectedProfile, next);
+      return next;
+    });
+  };
+
+  const applyStartPreset = (cpu: string, memory: string) => {
+    setStartOptions((current) => {
+      const next = { ...current, cpu, memory };
+      writeStoredStartOptions(selectedProfile, next);
+      return next;
+    });
+  };
+
+  const updateNewProfileOption = (field: keyof StartOptions, value: string) => {
+    setNewProfileOptions((current) => ({ ...current, [field]: value }));
+  };
+
+  const applyNewProfilePreset = (cpu: string, memory: string) => {
+    setNewProfileOptions((current) => ({ ...current, cpu, memory }));
+  };
+
+  const closeNewProfile = () => {
+    setNewProfileOpen(false);
+    setNewProfileOptions(EMPTY_START_OPTIONS);
   };
 
   const handleStart = () => {
     try {
-      const args = parseStartArgs(startOptions);
-      void runAction('start', args ?? undefined);
+      const args = buildStartArgs(startOptions, selectedProfile);
+      const shrinkError = diskShrinkError(args, profileInfo);
+      if (shrinkError) {
+        reportActionError(shrinkError);
+        return;
+      }
+      void runAction('start', args);
+    } catch (error) {
+      reportActionError(errorMessage(error));
+    }
+  };
+
+  const handleStop = () => {
+    void runAction('stop', { profile: selectedProfile });
+  };
+
+  const handleCreateProfile = async () => {
+    const name = newProfileOptions.profile.trim();
+    const nameError = validateProfileName(name);
+    if (nameError) {
+      reportActionError(nameError);
+      return;
+    }
+    if (profiles.some((profile) => profile.name === name)) {
+      reportActionError(`A profile named "${name}" already exists.`);
+      return;
+    }
+
+    try {
+      const args = parseStartArgs(newProfileOptions);
+      if (!args?.profile) {
+        reportActionError('Enter a valid profile name and start options.');
+        return;
+      }
+
+      const started = await runAction('start', args);
+      if (started) {
+        writeStoredStartOptions(name, { ...newProfileOptions, profile: '' });
+        setNewProfileOptions(EMPTY_START_OPTIONS);
+        setNewProfileOpen(false);
+        await selectProfile(name);
+      }
     } catch (error) {
       reportActionError(errorMessage(error));
     }
@@ -87,6 +227,14 @@ function App() {
     }
   };
 
+  const copyDiagnostics = async () => {
+    try {
+      await navigator.clipboard.writeText(formatDiagnostics(diagnostics, operationLog));
+    } catch (error) {
+      reportActionError(`Could not copy diagnostics: ${errorMessage(error)}`);
+    }
+  };
+
   if (statusState.kind === 'loading') {
     return (
       <main className="app">
@@ -100,8 +248,12 @@ function App() {
 
   const status = statusState.kind === 'ready' ? statusState.status : null;
   const unavailable = statusState.kind === 'unavailable';
+  const missingColima = unavailable && isColimaMissingError(statusState.message);
+  const invalidColimaPath = missingColima && statusState.message.includes('COLIMA_PATH is set');
+  const stale = statusState.kind === 'ready' && statusState.stale;
   const statusLabel = unavailable ? 'Unavailable' : status?.active ? 'Running' : 'Stopped';
   const statusDotClass = unavailable ? 'unavailable' : status?.active ? 'active' : 'inactive';
+  const noProfiles = statusState.kind === 'ready' && profiles.length === 0;
 
   return (
     <main className="app">
@@ -144,236 +296,272 @@ function App() {
           </div>
         )}
 
-        <div className="status-card">
-          <div className="card-header">
-            <div className="status-indicator" role="status" aria-live="polite" aria-atomic="true">
-              <span className={`status-dot ${statusDotClass}`} aria-hidden="true"></span>
-              <span className="status-text">{statusLabel}</span>
-            </div>
-            <div className="action-buttons">
-              {status && !status.active && (
-                <button
-                  className={`btn btn-start ${starting ? 'btn-loading' : ''}`}
-                  onClick={handleStart}
-                  disabled={busy}
-                  aria-busy={starting}
-                >
-                  {starting ? (
-                    <>
-                      <span className="button-spinner" aria-hidden="true"></span>
-                      Starting...
-                    </>
-                  ) : (
-                    'Start'
-                  )}
-                </button>
-              )}
-              {status?.active && (
-                <button
-                  className={`btn btn-stop ${stopping ? 'btn-loading' : ''}`}
-                  onClick={() => void runAction('stop')}
-                  disabled={busy}
-                  aria-busy={stopping}
-                >
-                  {stopping ? (
-                    <>
-                      <span className="button-spinner" aria-hidden="true"></span>
-                      Stopping...
-                    </>
-                  ) : (
-                    'Stop'
-                  )}
-                </button>
-              )}
-              <button
-                className="btn btn-refresh"
-                onClick={() => void refreshStatus()}
-                disabled={busy}
-                aria-label="Refresh status"
-                title="Refresh status"
-              >
-                <span aria-hidden="true">↻</span>
+        {missingColima ? (
+          <section className="setup-card" aria-labelledby="setup-heading">
+            <h2 id="setup-heading">{invalidColimaPath ? 'COLIMA_PATH could not be used' : 'Set up Colima'}</h2>
+            <p>
+              {invalidColimaPath
+                ? 'COLIMA_PATH is set but does not point to a Colima executable. Correct the path, then re-check.'
+                : 'Colima Manager could not find the Colima CLI. Install Colima, then re-check.'}
+            </p>
+            <p className="error-detail">{statusState.message}</p>
+            {!invalidColimaPath && (
+              <pre className="setup-command" aria-label="Install command">
+                brew install colima
+              </pre>
+            )}
+            <div className="setup-actions">
+              <button className="btn btn-start" type="button" onClick={() => void recheck()} disabled={refreshing}>
+                Retry
+              </button>
+              <button className="btn-link install-link" type="button" onClick={() => void openInstallGuide()}>
+                Installation guide
+              </button>
+              <button className="btn-link install-link" type="button" onClick={() => void openUpdateGuide()}>
+                Update guide
               </button>
             </div>
-          </div>
+          </section>
+        ) : (
+          <>
+            {!unavailable && (
+              <>
+                <ProfileSwitcher
+                  profiles={profiles}
+                  selectedProfile={selectedProfile}
+                  disabled={busy}
+                  newProfileOpen={newProfileOpen}
+                  onSelect={(profile) => void selectProfile(profile)}
+                  onNewProfile={() => {
+                    if (newProfileOpen) closeNewProfile();
+                    else setNewProfileOpen(true);
+                  }}
+                />
 
-          {status?.active && (
-            <div className="card-body">
-              <div className="specs-grid">
-                <div className="spec-item">
-                  <div className="spec-icon" aria-hidden="true">
-                    ⚙
-                  </div>
-                  <div className="spec-content">
-                    <span className="spec-label">CPUs</span>
-                    <span className="spec-value">{status.cpu ?? '—'}</span>
-                  </div>
-                </div>
-
-                <div className="spec-item">
-                  <div className="spec-icon" aria-hidden="true">
-                    💾
-                  </div>
-                  <div className="spec-content">
-                    <span className="spec-label">Memory</span>
-                    <span className="spec-value">{status.memory ?? '—'}</span>
-                  </div>
-                </div>
-
-                <div className="spec-item">
-                  <div className="spec-icon" aria-hidden="true">
-                    💿
-                  </div>
-                  <div className="spec-content">
-                    <span className="spec-label">Disk</span>
-                    <span className="spec-value">{status.disk ?? '—'}</span>
-                  </div>
-                </div>
-
-                {status.container_runtime && (
-                  <div className="spec-item">
-                    <div className="spec-icon" aria-hidden="true">
-                      🐳
+                {newProfileOpen && (
+                  <section className="new-profile-card" aria-labelledby="new-profile-heading">
+                    <h2 id="new-profile-heading">New profile</h2>
+                    <p className="new-profile-hint">Choose a name and initial settings, then start the new profile.</p>
+                    <StartOptionsFields
+                      idPrefix="new-profile"
+                      options={newProfileOptions}
+                      onChange={updateNewProfileOption}
+                      onPreset={applyNewProfilePreset}
+                      disabled={busy}
+                      showProfileName
+                      currentProfile={null}
+                      commandPreview={previewStartCommand(
+                        newProfileOptions,
+                        newProfileOptions.profile.trim() || '<profile>',
+                      )}
+                    />
+                    <div className="new-profile-actions">
+                      <button
+                        className="btn btn-start"
+                        type="button"
+                        onClick={() => void handleCreateProfile()}
+                        disabled={busy}
+                      >
+                        Create and start
+                      </button>
+                      <button className="btn btn-outline" type="button" onClick={closeNewProfile} disabled={busy}>
+                        Cancel
+                      </button>
                     </div>
-                    <div className="spec-content">
-                      <span className="spec-label">Runtime</span>
-                      <span className="spec-value">{status.container_runtime}</span>
+                  </section>
+                )}
+              </>
+            )}
+
+            {!unavailable && noProfiles && (
+              <div className="status-card">
+                <div className="card-body card-body-empty">
+                  <p className="empty-text">
+                    No Colima profiles were found. Use <strong>New profile</strong> to create your first one.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {(!noProfiles || unavailable) && (
+              <div className="status-card">
+                <div className="card-header">
+                  <div className="status-indicator" role="status" aria-live="polite" aria-atomic="true">
+                    <span className={`status-dot ${statusDotClass}`} aria-hidden="true"></span>
+                    <span className="status-text">{statusLabel}</span>
+                    {stale && <span className="stale-label">Stale</span>}
+                  </div>
+                  <div className="action-buttons">
+                    {status && !status.active && (
+                      <button
+                        className={`btn btn-start ${starting ? 'btn-loading' : ''}`}
+                        onClick={handleStart}
+                        disabled={busy}
+                        aria-busy={starting}
+                      >
+                        {starting ? (
+                          <>
+                            <span className="button-spinner" aria-hidden="true"></span>
+                            Starting...
+                          </>
+                        ) : (
+                          'Start'
+                        )}
+                      </button>
+                    )}
+                    {status?.active && (
+                      <button
+                        className={`btn btn-stop ${stopping ? 'btn-loading' : ''}`}
+                        onClick={handleStop}
+                        disabled={busy}
+                        aria-busy={stopping}
+                      >
+                        {stopping ? (
+                          <>
+                            <span className="button-spinner" aria-hidden="true"></span>
+                            Stopping...
+                          </>
+                        ) : (
+                          'Stop'
+                        )}
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-refresh"
+                      onClick={() => void refreshStatus()}
+                      disabled={busy}
+                      aria-label="Refresh status"
+                      title="Refresh status"
+                    >
+                      <span aria-hidden="true">↻</span>
+                    </button>
+                  </div>
+                </div>
+
+                {statusState.kind === 'ready' && statusState.stale && (
+                  <p className="stale-detail">
+                    Could not refresh: {statusState.error ?? 'Unknown error'}. Showing the last known state.
+                  </p>
+                )}
+
+                {status?.active && (
+                  <div className="card-body">
+                    <div className="specs-grid">
+                      <div className="spec-item">
+                        <div className="spec-icon" aria-hidden="true">
+                          ⚙
+                        </div>
+                        <div className="spec-content">
+                          <span className="spec-label">CPUs</span>
+                          <span className="spec-value">{status.cpu ?? '—'}</span>
+                        </div>
+                      </div>
+
+                      <div className="spec-item">
+                        <div className="spec-icon" aria-hidden="true">
+                          💾
+                        </div>
+                        <div className="spec-content">
+                          <span className="spec-label">Memory</span>
+                          <span className="spec-value">{status.memory ?? '—'}</span>
+                        </div>
+                      </div>
+
+                      <div className="spec-item">
+                        <div className="spec-icon" aria-hidden="true">
+                          💿
+                        </div>
+                        <div className="spec-content">
+                          <span className="spec-label">Disk</span>
+                          <span className="spec-value">{status.disk ?? '—'}</span>
+                        </div>
+                      </div>
+
+                      {status.container_runtime && (
+                        <div className="spec-item">
+                          <div className="spec-icon" aria-hidden="true">
+                            🐳
+                          </div>
+                          <div className="spec-content">
+                            <span className="spec-label">Runtime</span>
+                            <span className="spec-value">{status.container_runtime}</span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
+
+                {status && !status.active && (
+                  <div className="card-body card-body-empty">
+                    <p className="empty-text">
+                      Colima is currently stopped. Click <strong>Start</strong> to get started.
+                    </p>
+
+                    <details className="start-options">
+                      <summary>Start options</summary>
+                      <StartOptionsFields
+                        idPrefix="start"
+                        options={startOptions}
+                        onChange={updateStartOption}
+                        onPreset={applyStartPreset}
+                        disabled={busy}
+                        showProfileName={false}
+                        currentProfile={profileInfo}
+                        commandPreview={previewStartCommand(startOptions, selectedProfile)}
+                      />
+                      <p className="options-hint">
+                        Leave a field blank to use Colima&apos;s configured value. Options apply to the next Start.
+                      </p>
+                    </details>
+                  </div>
+                )}
+
+                {unavailable && (
+                  <div className="card-body card-body-empty">
+                    <p className="empty-text">Colima status is unavailable. Check Colima and try again.</p>
+                    <p className="error-detail">{statusState.message}</p>
+                    <button className="btn btn-outline" onClick={() => void refreshStatus()} disabled={busy}>
+                      Retry
+                    </button>
+                    <button className="btn-link install-link" onClick={() => void openInstallGuide()}>
+                      Colima installation guide
+                    </button>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
-
-          {status && !status.active && (
-            <div className="card-body card-body-empty">
-              <p className="empty-text">
-                Colima is currently stopped. Click <strong>Start</strong> to get started.
-              </p>
-
-              <details className="start-options">
-                <summary>Start options</summary>
-                <div className="options-grid">
-                  <label className="option-field">
-                    <span>Profile</span>
-                    <input
-                      type="text"
-                      value={startOptions.profile}
-                      onChange={updateStartOption('profile')}
-                      placeholder="default"
-                      disabled={busy}
-                    />
-                  </label>
-                  <label className="option-field">
-                    <span>CPUs</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={64}
-                      step={1}
-                      value={startOptions.cpu}
-                      onChange={updateStartOption('cpu')}
-                      placeholder="Colima default"
-                      disabled={busy}
-                    />
-                  </label>
-                  <label className="option-field">
-                    <span>Memory (GiB)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={0.5}
-                      value={startOptions.memory}
-                      onChange={updateStartOption('memory')}
-                      placeholder="Colima default"
-                      disabled={busy}
-                    />
-                  </label>
-                  <label className="option-field">
-                    <span>Disk (GiB)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8192}
-                      step={1}
-                      value={startOptions.disk}
-                      onChange={updateStartOption('disk')}
-                      placeholder="Colima default"
-                      disabled={busy}
-                    />
-                  </label>
-                  <label className="option-field">
-                    <span>Architecture</span>
-                    <select value={startOptions.arch} onChange={updateStartOption('arch')} disabled={busy}>
-                      {ARCH_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="option-field">
-                    <span>Runtime</span>
-                    <select
-                      value={startOptions.containerRuntime}
-                      onChange={updateStartOption('containerRuntime')}
-                      disabled={busy}
-                    >
-                      {RUNTIME_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="option-field">
-                    <span>Mount type</span>
-                    <select value={startOptions.mountType} onChange={updateStartOption('mountType')} disabled={busy}>
-                      {MOUNT_OPTIONS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <p className="options-hint">
-                  Leave a field at its default to use Colima&apos;s configured value. Options apply to the next Start.
-                </p>
-              </details>
-            </div>
-          )}
-
-          {statusState.kind === 'unavailable' && (
-            <div className="card-body card-body-empty">
-              <p className="empty-text">Colima status is unavailable. Check Colima and try again.</p>
-              <p className="error-detail">{statusState.message}</p>
-              <button className="btn btn-outline" onClick={() => void refreshStatus()} disabled={busy}>
-                Retry
-              </button>
-              <button className="btn-link install-link" onClick={() => void openInstallGuide()}>
-                Colima installation guide
-              </button>
-            </div>
-          )}
-        </div>
-
-        {operationLog.length > 0 && (
-          <details className="activity-log">
-            <summary>Activity log ({operationLog.length} lines)</summary>
-            <pre className="activity-log-content" aria-label="Operation output" tabIndex={0}>
-              {operationLog.join('\n')}
-            </pre>
-            <button type="button" className="activity-log-copy" onClick={() => void copyOperationLog()}>
-              Copy log
-            </button>
-          </details>
+            )}
+          </>
         )}
+
+        <ActivityPanel
+          operation={operation}
+          operationStartedAt={operationStartedAt}
+          operationLog={operationLog}
+          cancelling={cancelling}
+          onCancel={() => void cancelOperation()}
+          onCopy={() => void copyOperationLog()}
+        />
+
+        <HealthPanel
+          diagnostics={diagnostics}
+          error={diagnosticsError}
+          loading={diagnosticsLoading}
+          onRecheck={() => void recheck()}
+          onCopy={() => void copyDiagnostics()}
+          onInstall={() => void openInstallGuide()}
+          onUpdate={() => void openUpdateGuide()}
+        />
 
         <footer className="footer">
           {lastChecked && (
             <span className="last-checked">
               Last checked <time dateTime={lastChecked.toISOString()}>{lastChecked.toLocaleTimeString()}</time>
+            </span>
+          )}
+          {refreshing && (
+            <span className="updating-indicator" aria-live="polite">
+              Updating...
             </span>
           )}
         </footer>
