@@ -1,27 +1,41 @@
 # Code Commit Skill
 
-Ensures commits follow the repository's [Conventional Commits](https://www.conventionalcommits.org/) message format.
+Stages the requested changes and creates a Conventional Commit for this
+repository.
 
 ## File Structure
 
-```
+```text
 .skills/code-commit/
-├── SKILL.md      — Instructions OpenCode follows when this skill is active
+├── SKILL.md      — Instructions an agent follows when this skill is active
 └── README.md     — Human-readable documentation
 ```
 
 ## When to Activate
 
-- The user says "commit", "commit this", "git commit", "stage and commit", or similar.
-- The work just completed and the user is implicitly moving on — it's natural to prompt with `Run the code-commit skill?`
+- Only when the user explicitly asks to commit, stage and commit, or accepts an
+  offer to commit.
+- Do **not** commit automatically after finishing a task. It is fine to ask
+  whether the user wants the changes committed.
 
 ## What It Does
 
-1. Inspects `git status` and `git diff --staged`.
-2. Asks the user to stage more files if needed.
-3. Constructs or validates a commit message in the required format.
-4. Runs `git commit` with the message.
+1. Inspects the current branch, `git status`, unstaged diff, and staged diff.
+2. Verifies the commit scope; stages only the requested files and never stages
+   `audit/`, generated output, dependencies, or secrets.
+3. Builds a Conventional Commit message with an optional scope, body, and
+   footer. A valid message supplied by the user is kept verbatim.
+4. Runs `git commit`, letting the husky hook validate the change.
+5. Reports the new commit and any remaining uncommitted changes. It does not
+   push unless asked.
 
-## Pre-commit Lint Hook
+## Pre-commit Hook
 
-Before committing, **lint-staged** automatically runs ESLint and Prettier on all staged `.ts`/`.tsx` files in `src/`. The auto-fix pass handles reformatting and fixable issues only. If remaining issues can't be auto-fixed (e.g. real ESLint errors), the commit is rejected immediately — it does **not retry**. **Do not fix lint errors yourself** — display the errors to the user in a clear, user-friendly message and ask them to fix the issues manually.
+`.husky/pre-commit` runs `npx lint-staged` on staged `src/**/*.{ts,tsx}` files
+(ESLint auto-fix, Prettier write, then checks), followed by `cargo fmt --all`
+(writes formatting), `cargo clippy --all-targets --all-features -- -D warnings`,
+and `cargo check --all-targets --all-features`.
+
+The hook can modify files. Review and re-stage any intended fixes. If it fails,
+fix the root cause in scope or report the error — never bypass it with
+`--no-verify`.

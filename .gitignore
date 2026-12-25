@@ -23,6 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 
+# Local-only review notes: never commit this folder
 audit/
 
 # Rust build artifacts

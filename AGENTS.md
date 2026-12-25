@@ -1,43 +1,170 @@
 # Colima Manager — Agent Notes
 
-## Tech Stack
+Tauri 2 + React 19 + TypeScript 5.8 + Vite 7 desktop app for managing a local
+[Colima](https://github.com/colima-dev/colima) VM. It is a **macOS menu-bar
+accessory app**: it starts hidden with no Dock icon.
 
-Tauri 2 + React 19 + TypeScript 5.8 + Vite 7
+## Read first
+
+Start with [`docs/README.md`](docs/README.md) for the tracked developer
+documentation:
+
+- [`docs/architecture.md`](docs/architecture.md) — how the frontend, Rust backend, tray, and Colima CLI fit together
+- [`docs/project-structure.md`](docs/project-structure.md) — folder map and where each type of code belongs
+- [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
+- [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
+
+Read the relevant source before editing. The docs describe `main` @ `26160a9`
+(2026-12-25). If code and docs disagree, trust the code and fix the docs in the
+same change.
+
+Update the matching document whenever behaviour, structure, commands, or tooling
+changes. `audit/` is local-only and gitignored: never commit its contents or
+use it as source material for tracked documentation.
+
+## How the app works
+
+- React UI in `src/App.tsx` invokes three Tauri commands:
+  `get_colima_status`, `colima_start`, and `colima_stop`.
+- Rust in `src-tauri/src/lib.rs` builds the tray and runs the installed `colima`
+  CLI in blocking child processes. `src-tauri/src/main.rs` only fixes `PATH`
+  and starts the library.
+- The tray is built in Rust and can start/stop Colima without opening the
+  window. Closing the window hides it; the tray menu's **Open App** item shows
+  it again. At this snapshot tray **Quit** is the normal exit path.
+- The UI currently manages the default Colima profile and invokes start/stop
+  with no options, although the backend accepts optional arguments.
+
+Full flow: [`docs/architecture.md`](docs/architecture.md).
+
+## Structure and code placement
+
+- `src/main.tsx` — React entry; `src/App.tsx` — all UI, state, and invokes;
+  `src/App.css` — all styling.
+- `src-tauri/src/lib.rs` — Tauri builder plus **all** backend code today:
+  commands, status types, CLI helpers, tray, and window events.
+- `src-tauri/src/main.rs` — bootstrap only; keep it small.
+- `src-tauri/tauri.conf.json` — window, CSP, build hooks, bundle settings.
+- `src-tauri/capabilities/default.json` — permissions for the `main` window.
+- `src-tauri/Info.plist` — macOS metadata, including `LSUIElement`.
+- `docs/` — tracked developer documentation; `audit/` — ignored local notes only.
+
+Rules for new code:
+
+- Add `#[tauri::command]` functions to `src-tauri/src/lib.rs` and register them
+  in `tauri::generate_handler![]`. The frontend's `invoke` name must match
+  exactly.
+- Keep blocking Colima CLI work inside `tauri::async_runtime::spawn_blocking`
+  (follow the existing async-command pattern). Never block the event loop.
+- Build commands with separate `Command::arg(...)` calls; never interpolate
+  arguments into a shell string. Trim/validate optional string inputs.
+- Keep the Rust `ColimaStatus` struct and the TypeScript `ColimaStatus`
+  interface at the top of `src/App.tsx` in sync. Their JSON fields are
+  snake_case: `active`, `container_runtime`, `cpu`, `memory`, `disk`.
+- The React layer only renders and invokes commands; all filesystem/CLI access
+  belongs in Rust.
+- When extracting files, put components under `src/components/`, hooks under
+  `src/hooks/`, and backend modules under `src-tauri/src/`. Those folders do not
+  exist yet; update `docs/project-structure.md` if you add structure.
+- New config belongs in the existing place: app settings in
+  `src-tauri/tauri.conf.json`, permissions in `capabilities/`, macOS metadata in
+  `Info.plist`, Vite settings in `vite.config.ts`.
 
 ## Commands
 
-All commands use **pnpm** (referenced in `tauri.conf.json` scripts). Do not substitute npm/yarn.
+All commands use **pnpm** (referenced in `tauri.conf.json` scripts). Do not
+substitute npm/yarn.
 
-| Command            | What                                                    |
-| ------------------ | ------------------------------------------------------- |
-| `pnpm dev`         | Vite dev server only (port 1420)                        |
-| `pnpm tauri dev`   | Full Tauri desktop app (runs `pnpm dev` under the hood) |
-| `pnpm build`       | `tsc && vite build`                                     |
-| `pnpm tauri build` | Builds and packages the desktop app                     |
+| Command            | What                                                |
+| ------------------ | --------------------------------------------------- |
+| `pnpm dev`         | Vite dev server only (port 1420)                    |
+| `pnpm tauri dev`   | Full Tauri desktop app (starts Vite under the hood) |
+| `pnpm build`       | `tsc && vite build`                                 |
+| `pnpm tauri build` | Builds and packages the desktop app                 |
+| `pnpm build:macos` | Builds a macOS DMG installer                        |
+| `pnpm build:app`   | Builds the app without bundling                     |
+| `pnpm lint:check`  | ESLint on `src/` plus Prettier check on TS/TSX      |
+| `pnpm lint:fix`    | Auto-fix frontend lint and formatting               |
+| `pnpm lint:rust`   | Run cargo clippy for the Rust project               |
 
-Run AURQA, see the table above.
+The full command reference and post-change matrix are in
+[`docs/development.md`](docs/development.md#after-changing-code).
 
-## Structure
+## After changing code
 
-- `src/` — React frontend. Entry: `main.tsx` → `App.tsx`
-- `src-tauri/` — Rust backend. Entry: `main.rs` → calls `colima_manager_lib::run()` in `lib.rs`
-- `src-tauri/src/lib.rs` — Tauri builder + commands. Add `#[tauri::command]` functions here; register via `generate_handler![]`
-- `src-tauri/tauri.conf.json` — app config. Frontend dist: `../dist`, dev port: 1420
-- `src-tauri/capabilities/default.json` — capability permissions for the main window
+- **Frontend (TS/TSX/CSS):** `pnpm lint:check` then `pnpm build`.
+- **Rust (from the repository root):**
+
+  ```bash
+  cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+  cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+  cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+  cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+  ```
+
+- **Runtime behaviour:** verify in `pnpm tauri dev`. The app starts hidden;
+  use the tray menu's **Open App** item.
+- **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
+- **Tests:** there is no test suite or `pnpm test` script at this snapshot;
+  `cargo test` reports zero tests. Do not claim coverage that does not exist.
+  Add tests with logic changes and wire them into the Dockerfile/CI.
+- `pnpm lint:check` uses `pnpm dlx prettier` and may be blocked by cache or
+  network permissions. If so, run the local equivalents:
+
+  ```bash
+  ./node_modules/.bin/eslint src/
+  ./node_modules/.bin/prettier --check 'src/**/*.{ts,tsx}'
+  ```
+
+- The pre-commit hook runs `npx lint-staged`, then `cargo fmt --all` (which
+  **writes** changes), clippy with `-D warnings`, and `cargo check`. Re-stage
+  any files the hook fixes.
+
+## Invariants — do not break these
+
+- Port **1420** is fixed in both `vite.config.ts` and `tauri.conf.json`.
+  `src-tauri/**` is excluded from Vite's watcher. `TAURI_DEV_HOST` overrides the
+  dev host, and HMR uses port 1421 when it is set.
+- `fix_path_env::fix()` runs in `src-tauri/src/main.rs` before the app starts;
+  keep it so Finder-launched builds can find `colima`.
+- The Rust crate name is `colima_manager_lib`; the npm package is
+  `colima-manager`.
+- TypeScript is strict with `noUnusedLocals` and `noUnusedParameters`; remove
+  unused values rather than disabling checks.
+- Tauri capabilities are intentionally minimal (`core:default`). Add
+  permissions only when a feature genuinely requires them.
+- The app starts hidden in the tray. Window close hides it; closing should not
+  become an exit.
+
+## Guardrails
+
+- **Do not commit, stage, push, open a PR, or create a branch unless the user
+  explicitly asks.**
+- **Never publish a release** or make a draft public without explicit user
+  confirmation; follow `.skills/publish-release/`.
+- **Never commit `audit/`**, paste its contents into public docs/commits/PRs, or
+  reference private review findings from tracked files.
+- **Do not run state-changing Colima commands casually.** `colima start`,
+  `stop`, `delete`, `prune`, and `update` affect the user's real VM and can
+  take minutes. Run them only when the task requires it.
+- **Do not commit generated or ignored output:** `dist/`, `src-tauri/target/`,
+  `src-tauri/gen/`, `node_modules/`, or `audit/`.
+- **Stay scoped.** Do not reformat or rename unrelated files. Do not bypass a
+  failing check, disable lint/TypeScript rules, or leave failing checks
+  unreported.
+- **Keep docs and trackers current.** Behaviour → `docs/architecture.md`;
+  structure → `docs/project-structure.md`; commands/tooling →
+  `docs/development.md`; agent rules → this file and `docs/agent-guide.md`.
+  If `audit/` exists locally, update `audit/progress.md` as its items progress.
+- Ask the user when a destructive action, new permission, release step, or
+  ambiguous requirement needs a decision.
 
 ## Skills
 
 Custom OpenCode skills live under `.skills/`. Load them with `skill` tool when their trigger condition is met.
 
-| Skill             | Trigger                                            | Key behavior                                                                                                                                         |
-| ----------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.skills/code-commit/`   | User says "commit", "stage and commit", etc.       | Commits with Conventional Commits format (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Subject under 72 chars, imperative voice.    |
-| `.skills/pull-request/`  | User says "create a PR", "open pull request", etc. | Uses `gh create/edit`. Always targets `main`. If one PR exists for the branch, updates its description. If multiple exist, asks which one to update. |
-| `.skills/publish-release/` | User says "publish release", "create release", "draft release", etc. | Creates GitHub release drafts with local build artifacts using `gh`. Never publishes without explicit confirmation, and verifies auth, remote, tag, and assets. |
-## Key Details
-
-- Frontend port is **1420** (hardcoded in `vite.config.ts` and `tauri.conf.json`), not the default 5173
-- Vite ignores `src-tauri/**` for file watching (`.tauri dev` only)
-- Tauri dev host can be overridden via `TAURI_DEV_HOST` env var
-- TypeScript: `strict: true`, `noUnusedLocals: true`, `noUnusedParameters: true`
-- The Rust crate name is `colima_manager_lib` (the underscored lib name in Cargo.toml) — it differs from the package name `colima-manager`
+| Skill                      | Trigger                                                              | Key behavior                                                                                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.skills/code-commit/`     | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks. |
+| `.skills/pull-request/`    | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                               |
+| `.skills/publish-release/` | User says "publish release", "create release", "draft release", etc. | Creates a draft first, never publishes without separate explicit confirmation, and verifies auth, clean state, version/tag, and the artifact.                                                         |

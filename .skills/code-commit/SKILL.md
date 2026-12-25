@@ -1,17 +1,42 @@
 # Code Commit Skill
 
-Use this skill when committing staged or unstaged code changes. It ensures every commit follows the repository's message format.
+Use this skill only when the user explicitly asks you to commit changes (or
+accepts an offer to commit). It covers checking the stage, writing a
+Conventional Commit message, handling the repository's pre-commit hook, and
+reporting the result.
 
-## Commit Message Format
+Do not stage or commit without an explicit request. Do not push, amend, or
+rewrite history as part of this skill unless the user asks.
 
-Every commit message must follow this format:
+## Before committing
 
-```
-<type>: <short description>
+1. Run `git branch --show-current`, `git status --short`, `git diff`, and
+   `git diff --cached` to understand the branch and the exact scope.
+2. If the branch or scope is unclear, ask. Do not switch branches, create a
+   branch, or commit directly to `main` unless the user asked for that.
+3. If there are no changes, stop and report that there is nothing to commit.
+4. Stage only the files in scope:
+   - If the user named files, use `git add -- <path> ...`.
+   - If changes are already staged, verify that the staged diff is complete and
+     contains no unrelated files.
+   - If nothing is staged and the scope is clear, stage the relevant paths.
+     Do not use `git add -A` or `git add .` blindly.
+5. Never stage `audit/`, generated output (`dist/`, `src-tauri/target/`,
+   `src-tauri/gen/`), dependencies, secrets, or local environment files.
+6. Review `git diff --cached --stat` and `git diff --cached` before writing the
+   message. Make sure any required documentation updates are included
+   (see `docs/development.md` and `AGENTS.md`).
 
-<body>          <- optional, only for non-trivial changes
+## Commit message format
 
-<footer>        <- optional, only for breaking changes or issue references
+Every commit must follow Conventional Commits, with the scope optional:
+
+```text
+<type>(<optional-scope>): <short description>
+
+<optional body>
+
+<optional footer>
 ```
 
 ### Types
@@ -22,35 +47,67 @@ Every commit message must follow this format:
 | `fix`      | A bug fix                                                 |
 | `docs`     | Documentation-only changes                                |
 | `style`    | Formatting, semicolons, etc. (no code logic change)       |
-| `refactor` | Code change that neither fixes a bug nor adds a feature   |
+| `refactor` | A change that neither fixes a bug nor adds a feature      |
 | `test`     | Adding or updating tests                                  |
 | `chore`    | Build process, dependencies, or auxiliary tooling changes |
 
 ### Rules
 
-1. **First line (subject)**: Imperative voice, under 72 characters, no period at end.
-   - Good: `feat: add colima status command`
-   - Bad: `added a new feature` / `Fixed the bug`
-2. **Body**: Wrap at 72 characters. Explain **what** and **why** — not **how**.
-   - Omit entirely for small, self-evident changes.
-3. **Footer**: Use Conventional Commits footer conventions for breaking changes (`BREAKING CHANGE: ...`) and issue references (`Refs #12`, `Closes #34`).
+1. **Subject:** imperative mood, lowercase start where natural, under 72
+   characters, and no trailing period.
+   - Good: `feat: add profile selector`
+   - Bad: `added a feature` / `Fixed bug.`
+2. **Body:** wrap at 72 characters; explain **what** and **why**, not **how**.
+   Omit it for small, self-evident changes.
+3. **Footer:** use Conventional Commit footers for breaking changes
+   (`BREAKING CHANGE: ...`) and issue references (`Refs #12`, `Closes #34`).
+4. If the user supplies a message, use it verbatim when it already conforms.
+   If it does not, ask whether to keep it as-is or adjust it — do not silently
+   rewrite the user's wording.
 
-## Pre-commit Hook
+## Pre-commit hook
 
-This repo uses **husky** + **lint-staged** for auto-linting on staged `.ts`/`.tsx` files in `src/`. The hook:
+The repository's husky hook runs automatically on `git commit`:
 
-1. Runs `eslint --fix` and `prettier --write` on staged files (auto-fixes reformatting & fixable issues)
-2. Re-runs `eslint` and `prettier --check` to verify everything passes
-3. **Aborts the commit** if any issues remain
+1. `npx lint-staged` applies `.lintstagedrc.json` to staged
+   `src/**/*.{ts,tsx}` files: `eslint --fix`, `prettier --write`, then
+   `eslint` and `prettier --check` to verify. lint-staged re-stages its fixes.
+2. In `src-tauri/`: `cargo fmt --all` (which **writes** formatting changes),
+   `cargo clippy --all-targets --all-features -- -D warnings`, and
+   `cargo check --all-targets --all-features`.
 
-If auto-fix cannot resolve the issues (e.g. real ESLint errors, semantic issues), the commit fails and **does not retry**. **Do not fix the issues yourself** — display the lint errors to the user in a clear, user-friendly message and ask them to fix the issues manually.
+The hook does **not** run `pnpm build`, `cargo test`, or `pnpm tauri dev`. Run
+the checks relevant to the change from `docs/development.md#after-changing-code`
+before handing work back.
 
-## Workflow
+If the hook fixes files, review the result and re-stage intended changes before
+retrying. If it fails, fix the root cause when it is in scope or report the
+failing command and relevant output. Never bypass it with `--no-verify` or
+disable a lint/TypeScript rule.
 
-1. Check for uncommitted changes: `git status` and `git diff --staged`
-2. If nothing needs committing, stop and report that there are no changes.
-3. Stage more files if the user specifies which ones.
-4. Run `git diff` mentally to confirm scope of the commit.
-5. Construct the commit message using the format above.
-6. Run: `git commit -m "<subject>" -m "<body>"` (multi-line when needed)
-7. If the user passes a message that already matches the format, use it directly — do not re-wrap or alter it.
+## Commit and report
+
+```bash
+git commit -m "feat: add profile selector"
+```
+
+For a body, prefer a heredoc so paragraph breaks are preserved:
+
+```bash
+git commit -F - <<'EOF'
+feat: add profile selector
+
+Explain why the change is needed and anything reviewers should know.
+EOF
+```
+
+After a successful commit:
+
+- Show the short hash, subject, and changed files, for example with
+  `git show --stat --oneline -1`.
+- Run `git status --short` and report anything left uncommitted.
+- Do not push unless the user asks.
+
+If the commit fails, read the full output, fix what is in scope, re-check the
+stage, and retry. Do not use `git commit --amend`, `git reset --hard`, or
+history rewrites unless the user explicitly asks for them.
