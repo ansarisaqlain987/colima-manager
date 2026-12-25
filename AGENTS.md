@@ -86,6 +86,7 @@ substitute npm/yarn.
 | `pnpm lint:check`  | ESLint on `src/` plus Prettier check on TS/TSX      |
 | `pnpm lint:fix`    | Auto-fix frontend lint and formatting               |
 | `pnpm lint:rust`   | Run cargo clippy for the Rust project               |
+| `pnpm verify`      | Run the shared CI/pre-commit verification pipeline  |
 
 The full command reference and post-change matrix are in
 [`docs/development.md`](docs/development.md#after-changing-code).
@@ -104,21 +105,25 @@ The full command reference and post-change matrix are in
 
 - **Runtime behaviour:** verify in `pnpm tauri dev`. The app starts hidden;
   use the tray menu's **Open App** item.
+- **Shared verification pipeline:** `pnpm verify` — the same step the Dockerfile
+  and pre-commit hook run (frontend lint/build, Rust checks, Tauri build).
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
+  Tauri CI is currently manual-only while its self-hosted runner is unavailable.
 - **Tests:** there is no test suite or `pnpm test` script at this snapshot;
   `cargo test` reports zero tests. Do not claim coverage that does not exist.
-  Add tests with logic changes and wire them into the Dockerfile/CI.
-- `pnpm lint:check` uses `pnpm dlx prettier` and may be blocked by cache or
-  network permissions. If so, run the local equivalents:
+  Add tests with logic changes and include them in `pnpm verify` so the Dockerfile/CI
+  and pre-commit hook run them.
+- `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
+  the combined script is blocked in a restricted environment, run the
+  equivalents directly:
 
   ```bash
   ./node_modules/.bin/eslint src/
   ./node_modules/.bin/prettier --check 'src/**/*.{ts,tsx}'
   ```
 
-- The pre-commit hook runs `npx lint-staged`, then `cargo fmt --all` (which
-  **writes** changes), clippy with `-D warnings`, and `cargo check`. Re-stage
-  any files the hook fixes.
+- The pre-commit hook runs `npx lint-staged`, then `pnpm verify` (the shared
+  pipeline above). Fix failures before committing; never bypass the hook.
 
 ## Invariants — do not break these
 

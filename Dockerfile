@@ -34,13 +34,5 @@ COPY . .
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
 RUN cargo fetch --manifest-path src-tauri/Cargo.toml
 
-# Verification pipeline
-RUN pnpm lint:check
-RUN pnpm build
-
-RUN cd src-tauri && cargo fmt --all --check
-RUN cd src-tauri && cargo clippy --all-targets --all-features -- -D warnings
-RUN cd src-tauri && cargo check --all-targets --all-features
-
-# Full Tauri build validation (without installers)
-RUN pnpm tauri build --no-bundle
+# Verification pipeline (shared with the pre-commit hook)
+RUN pnpm verify

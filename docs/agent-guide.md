@@ -140,9 +140,9 @@ Before handing work back:
 
 - [ ] The requested behaviour is implemented and tested in the real app when
       runtime behaviour changed (`pnpm tauri dev`).
-- [ ] The relevant checks from
-      [development.md](development.md#after-changing-code) pass, including
-      `pnpm lint:check`, `pnpm build`, and the Rust fmt/clippy/check set.
+- [ ] `pnpm verify` passes — the shared pipeline used by the pre-commit hook and
+      Dockerfile — plus any targeted checks in
+      [development.md](development.md#after-changing-code).
 - [ ] Tests were added or updated when logic changed (currently there is no
       test suite; say so rather than claiming coverage).
 - [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules

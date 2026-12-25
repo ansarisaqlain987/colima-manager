@@ -1,10 +1,7 @@
 #!/usr/bin/env sh
 
-# Frontend staged files
+# Fix staged frontend files first.
 npx lint-staged
 
-# Rust full project checks
-cd src-tauri || exit 1
-cargo fmt --all
-cargo clippy --all-targets --all-features -- -D warnings
-cargo check --all-targets --all-features
+# Run the same verification pipeline as the Dockerfile/CI.
+pnpm verify

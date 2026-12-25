@@ -8,7 +8,7 @@
 .
 ├── .github/workflows/
 │   ├── release-macos.yml      # Manual macOS release workflow
-│   └── tauri-build.yaml       # Docker-based build verification workflow
+│   └── tauri-build.yaml       # Manual-only Docker build verification (runner unavailable)
 ├── .husky/pre-commit          # Pre-commit hooks
 ├── .skills/                   # Repository agent skills (commit, PR, release)
 ├── docs/                      # This developer documentation
@@ -64,7 +64,7 @@
 | `vite.config.ts`                                        | Port 1420, strict port, dev host/HMR, ignores `src-tauri/**` in watch.                                            |
 | `tsconfig*.json`                                        | TypeScript project settings; `strict` and unused checks are on.                                                   |
 | `eslint.config.js`, `.prettierrc`, `.lintstagedrc.json` | Lint/format configuration and staged-file tasks.                                                                  |
-| `.husky/pre-commit`                                     | Runs lint-staged and Rust fmt/clippy/check before commits.                                                        |
+| `.husky/pre-commit`                                     | Runs lint-staged, then `pnpm verify` (the same pipeline as the Dockerfile/CI).                                    |
 | `.github/workflows/`                                    | Compile/check validation and the manual release workflow.                                                         |
 | `Dockerfile`                                            | Container recipe used by CI for the full verification pipeline.                                                   |
 | `.skills/`                                              | Local skill definitions for commit, PR, and release workflows.                                                    |

@@ -72,18 +72,20 @@ The repository's husky hook runs automatically on `git commit`:
 1. `npx lint-staged` applies `.lintstagedrc.json` to staged
    `src/**/*.{ts,tsx}` files: `eslint --fix`, `prettier --write`, then
    `eslint` and `prettier --check` to verify. lint-staged re-stages its fixes.
-2. In `src-tauri/`: `cargo fmt --all` (which **writes** formatting changes),
-   `cargo clippy --all-targets --all-features -- -D warnings`, and
-   `cargo check --all-targets --all-features`.
+2. `pnpm verify` runs the same verification pipeline as the Dockerfile/CI:
+   `pnpm lint:check`, `pnpm build`, Rust format check, Clippy with
+   `-D warnings`, `cargo check`, and `pnpm tauri build --no-bundle`.
 
-The hook does **not** run `pnpm build`, `cargo test`, or `pnpm tauri dev`. Run
-the checks relevant to the change from `docs/development.md#after-changing-code`
-before handing work back.
+The hook does **not** run `cargo test` or `pnpm tauri dev`. Run the checks
+relevant to the change from `docs/development.md#after-changing-code` before
+handing work back.
 
-If the hook fixes files, review the result and re-stage intended changes before
-retrying. If it fails, fix the root cause when it is in scope or report the
-failing command and relevant output. Never bypass it with `--no-verify` or
-disable a lint/TypeScript rule.
+If lint-staged fixes files, review and re-stage the intended changes before
+retrying. `pnpm verify` uses `cargo fmt --check`, so run
+`cargo fmt --manifest-path src-tauri/Cargo.toml --all` if it reports Rust
+formatting errors. If the hook fails, fix the root cause when it is in scope or
+report the failing command and relevant output. Never bypass it with
+`--no-verify` or disable a lint/TypeScript rule.
 
 ## Commit and report
 

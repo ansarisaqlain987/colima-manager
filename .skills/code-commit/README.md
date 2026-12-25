@@ -32,10 +32,12 @@ repository.
 ## Pre-commit Hook
 
 `.husky/pre-commit` runs `npx lint-staged` on staged `src/**/*.{ts,tsx}` files
-(ESLint auto-fix, Prettier write, then checks), followed by `cargo fmt --all`
-(writes formatting), `cargo clippy --all-targets --all-features -- -D warnings`,
-and `cargo check --all-targets --all-features`.
+(ESLint auto-fix, Prettier write, then checks), followed by `pnpm verify` — the
+same pipeline as the Dockerfile/CI: full lint/check, production build, Rust
+format check, Clippy with `-D warnings`, `cargo check`, and
+`pnpm tauri build --no-bundle`.
 
-The hook can modify files. Review and re-stage any intended fixes. If it fails,
-fix the root cause in scope or report the error — never bypass it with
-`--no-verify`.
+lint-staged can modify and re-stage files. Review any fixes. If the hook fails,
+fix the root cause in scope (run `cargo fmt --manifest-path
+src-tauri/Cargo.toml --all` for Rust formatting) or report the error — never
+bypass it with `--no-verify`.
