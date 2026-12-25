@@ -324,7 +324,7 @@ function App() {
           </section>
         ) : (
           <>
-            {!unavailable && (
+            {(!unavailable || profiles.length > 0) && (
               <>
                 <ProfileSwitcher
                   profiles={profiles}

@@ -32,46 +32,66 @@ struct OperationOutputPayload {
     line: String,
 }
 
+#[derive(Default)]
+struct OperationControl {
+    busy: bool,
+    cancel_flag: Arc<AtomicBool>,
+}
+
 #[derive(Clone, Default)]
 struct OperationState {
-    busy: Arc<AtomicBool>,
-    cancel_requested: Arc<AtomicBool>,
+    inner: Arc<Mutex<OperationControl>>,
 }
 
 struct OperationGuard {
-    busy: Arc<AtomicBool>,
-    cancel_requested: Arc<AtomicBool>,
+    inner: Arc<Mutex<OperationControl>>,
 }
 
 impl OperationState {
     fn begin(&self) -> Result<OperationGuard, String> {
-        self.busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| OperationGuard {
-                busy: Arc::clone(&self.busy),
-                cancel_requested: Arc::clone(&self.cancel_requested),
-            })
-            .map_err(|_| "Another Colima operation is already in progress.".to_string())
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "Operation state is unavailable.".to_string())?;
+        if inner.busy {
+            return Err("Another Colima operation is already in progress.".to_string());
+        }
+
+        inner.busy = true;
+        inner.cancel_flag = Arc::new(AtomicBool::new(false));
+        Ok(OperationGuard {
+            inner: Arc::clone(&self.inner),
+        })
     }
 
     fn request_cancel(&self) -> bool {
-        if self.busy.load(Ordering::Acquire) {
-            self.cancel_requested.store(true, Ordering::Release);
-            true
-        } else {
-            false
-        }
+        self.inner
+            .lock()
+            .map(|inner| {
+                if inner.busy {
+                    inner.cancel_flag.store(true, Ordering::Release);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
     }
 
     fn cancellation_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancel_requested)
+        self.inner
+            .lock()
+            .map(|inner| Arc::clone(&inner.cancel_flag))
+            .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)))
     }
 }
 
 impl Drop for OperationGuard {
     fn drop(&mut self) {
-        self.cancel_requested.store(false, Ordering::Release);
-        self.busy.store(false, Ordering::Release);
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.cancel_flag.store(false, Ordering::Release);
+            inner.busy = false;
+        }
     }
 }
 
@@ -145,6 +165,10 @@ impl SelectedProfile {
 
     fn set(&self, value: &str) -> Result<(), String> {
         let name = normalize_profile_name(value)?;
+        let mut guard = self
+            .name
+            .lock()
+            .map_err(|_| "Selected-profile state is unavailable.".to_string())?;
 
         if let Some(path) = &self.file {
             if let Some(parent) = path.parent() {
@@ -155,10 +179,6 @@ impl SelectedProfile {
                 .map_err(|error| format!("Could not save the selected profile: {error}"))?;
         }
 
-        let mut guard = self
-            .name
-            .lock()
-            .map_err(|_| "Selected-profile state is unavailable.".to_string())?;
         *guard = name;
         Ok(())
     }
@@ -637,7 +657,16 @@ fn spawn_update_tray_items(app: AppHandle) {
             .map(|state| state.name())
             .unwrap_or_else(|| "default".to_string());
 
-        match get_colima_status_for(profile.clone()).await {
+        let status = get_colima_status_for(profile.clone()).await;
+        let still_selected = app
+            .try_state::<SelectedProfile>()
+            .map(|state| state.name() == profile)
+            .unwrap_or(false);
+        if !still_selected {
+            return;
+        }
+
+        match status {
             Ok(status) => apply_tray_status(&items, &status, &profile),
             Err(error) => apply_tray_error(&items, &error, &profile),
         }
@@ -1396,10 +1425,17 @@ mod tests {
         assert!(!state.request_cancel());
 
         let guard = state.begin().unwrap();
+        let old_flag = state.cancellation_flag();
         assert!(state.request_cancel());
         assert!(state.cancellation_flag().load(Ordering::Acquire));
         drop(guard);
         assert!(!state.cancellation_flag().load(Ordering::Acquire));
         assert!(!state.request_cancel());
+
+        // A stale reference to the previous operation's flag cannot cancel the next one.
+        old_flag.store(true, Ordering::Release);
+        let next_guard = state.begin().unwrap();
+        assert!(!state.cancellation_flag().load(Ordering::Acquire));
+        drop(next_guard);
     }
 }

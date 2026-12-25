@@ -164,11 +164,11 @@ describe('operation and diagnostics helpers', () => {
       executable: {
         path: '/opt/homebrew/bin/colima',
         source: 'path',
-        colima_path_value: null,
-        error: null,
+        colima_path_value: 'token=path-secret',
+        error: 'api_key=path-error-secret',
       },
       version: 'colima version 0.10.3',
-      version_error: null,
+      version_error: 'Authorization: Bearer version-secret',
       default_profile: {
         name: 'default',
         status: 'Stopped',
@@ -180,15 +180,19 @@ describe('operation and diagnostics helpers', () => {
         container_runtime: null,
         kubernetes: null,
       },
-      profiles_error: null,
+      profiles_error: 'secret=profile-secret',
       selected_profile: 'default',
     };
 
     const report = formatDiagnostics(diagnostics, ['token=secret-value']);
-    expect(report).toContain('Colima /opt/homebrew/bin/colima'.replace('Colima ', 'Colima executable: '));
+    expect(report).toContain('Colima executable: /opt/homebrew/bin/colima');
     expect(report).toContain('Executable source: PATH lookup');
     expect(report).toContain('Default profile: default — Stopped');
     expect(report).not.toContain('secret-value');
+    expect(report).not.toContain('path-secret');
+    expect(report).not.toContain('path-error-secret');
+    expect(report).not.toContain('version-secret');
+    expect(report).not.toContain('profile-secret');
     expect(report).toContain('[redacted]');
   });
 });

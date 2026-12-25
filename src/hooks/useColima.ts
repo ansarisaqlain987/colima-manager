@@ -12,6 +12,7 @@ import {
   type OperationOutputEvent,
   type StatusState,
   errorMessage,
+  isColimaMissingError,
 } from '../lib/colima';
 
 export const STATUS_REFRESH_INTERVAL_MS = 10_000;
@@ -75,8 +76,9 @@ export function useColima() {
     } catch (error) {
       if (request !== requestVersion.current) return;
       const message = errorMessage(error);
+      const missingColima = isColimaMissingError(message);
       setStatusState((previous) =>
-        !selectionChanged && previous.kind === 'ready'
+        !missingColima && !selectionChanged && previous.kind === 'ready'
           ? { ...previous, stale: true, error: message }
           : { kind: 'unavailable', message },
       );

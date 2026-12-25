@@ -284,8 +284,8 @@ export function formatDiagnostics(diagnostics: ColimaDiagnostics | null, logLine
     diagnostics.profiles_error ? `Profile list error: ${diagnostics.profiles_error}` : null,
     '',
     'Recent operation log:',
-    logLines.length > 0 ? sanitizeDiagnosticText(logLines.join('\n')) : '(none)',
+    logLines.length > 0 ? logLines.join('\n') : '(none)',
   ];
 
-  return lines.filter((line): line is string => line !== null).join('\n');
+  return sanitizeDiagnosticText(lines.filter((line): line is string => line !== null).join('\n'));
 }

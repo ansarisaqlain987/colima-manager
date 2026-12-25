@@ -213,6 +213,19 @@ describe('status rendering', () => {
     expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
   });
 
+  it('shows the setup panel when Colima disappears after a ready load', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    handlers.get_colima_status = () =>
+      Promise.reject(new Error('Colima executable not found in PATH. Install Colima or set COLIMA_PATH.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+
+    expect(await screen.findByRole('heading', { name: 'Set up Colima' })).toBeInTheDocument();
+    expect(screen.getByText('brew install colima')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument();
+  });
+
   it('marks previously loaded status as stale when a refresh fails', async () => {
     render(<App />);
     await waitForStatus('Stopped');
@@ -335,6 +348,10 @@ describe('profile manager', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'docker profile' }));
     await waitForStatus('Unavailable');
     expect(screen.getByText('docker status failed')).toBeInTheDocument();
+
+    expect(screen.getByRole('radio', { name: 'default profile' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'default profile' }));
+    await waitForStatus('Stopped');
   });
 
   it('shows an empty first-run state instead of a stopped profile', async () => {
