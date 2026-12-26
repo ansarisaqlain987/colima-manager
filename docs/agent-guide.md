@@ -205,7 +205,9 @@ code if it differs, then fix the docs in the same change.
   Preferences **Default profile** select calls `selectProfile`, and a successful
   reset selects `default` (else the first profile) through that same state when
   possible, even when the reset carries a warning. The select reports its own
-  saving state and inline error like the other preferences controls.
+  saving state and inline error like the other preferences controls; a
+  reset-triggered selection failure uses that same inline error and suppresses
+  the reset success message.
 - **Kubernetes state has two sources.** Live state is
   `ColimaStatus.kubernetes` from `colima status --json`; saved next-start state
   is `kubernetes.enabled` from `get_kubernetes_info` (and the config-enriched

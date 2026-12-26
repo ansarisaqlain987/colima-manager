@@ -316,7 +316,9 @@ items that need a built `.app` are called out at the end of the checklist:
     keeps the previous values displayed. A partial reset (persisted reset
     succeeded but launch-at-login disabling failed) shows the warning, applies
     the persisted defaults immediately, and still returns the selection to
-    `default` or the first profile.
+    `default` or the first profile. If that post-reset selection is rejected,
+    the failure appears inline under **Default profile** and the reset success
+    message is not shown.
 19. Change **Refresh interval** and confirm the new cadence applies without a
     restart. Turn **Auto-refresh** off and confirm the timer and focus/visibility
     refreshes stop while manual Refresh, post-action refreshes, and backend

@@ -26,6 +26,8 @@ export interface ResetPreferencesOutcome {
   resetApplied: boolean;
   /** Set when the reset persisted but launch-at-login cleanup needs attention. */
   warning: string | null;
+  /** Set by the app reset handler when returning to the default profile fails. */
+  profileError: string | null;
 }
 
 export interface PreferencesState {
@@ -134,13 +136,13 @@ export function usePreferences(): PreferencesState {
       const result = await enqueueMutation(() => invoke<ResetPreferencesResult>('reset_preferences'));
       setPreferences(preferencesWithDefaults(result.preferences));
       setErrors(result.warning ? { reset: result.warning } : {});
-      return { resetApplied: true, warning: result.warning ?? null };
+      return { resetApplied: true, warning: result.warning ?? null, profileError: null };
     } catch (error) {
       setErrors((current) => ({
         ...current,
         reset: `Could not reset preferences: ${errorMessage(error)}`,
       }));
-      return { resetApplied: false, warning: null };
+      return { resetApplied: false, warning: null, profileError: null };
     } finally {
       setControlSaving('reset', false);
     }

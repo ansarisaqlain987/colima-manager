@@ -2052,6 +2052,46 @@ describe('preferences dialog', () => {
     );
   });
 
+  it('shows a reset-triggered default profile failure inline and hides the reset success message', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [DOCKER_PROFILE, DEFAULT_PROFILE],
+      selected_profile: 'docker',
+    });
+    const selection = deferred<void>();
+    handlers.set_selected_profile = () => selection.promise;
+    handlers.get_preferences = () => makePreferences({ auto_refresh: false });
+    handlers.reset_preferences = () => ({ preferences: makePreferences(), warning: null });
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    const select = within(dialog).getByRole('combobox', { name: 'Default profile' });
+    expect(select).toHaveValue('docker');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'default' }));
+    expect(select).toBeDisabled();
+    expect(select).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => {
+      selection.reject(new Error('Could not save the selected profile'));
+      await Promise.resolve();
+    });
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not update Default profile: Could not save the selected profile',
+    );
+    expect(
+      within(dialog).queryByText('Preferences reset to defaults. Launch at login was turned off.'),
+    ).not.toBeInTheDocument();
+    expect(select).toHaveValue('docker');
+    expect(select).toBeEnabled();
+    expect(within(dialog).getByRole('switch', { name: 'Auto-refresh' })).toBeChecked();
+  });
+
   it('resets to the first profile when no profile named default exists', async () => {
     let selected = 'other';
     const devProfile: ColimaProfile = { ...DOCKER_PROFILE, name: 'dev' };

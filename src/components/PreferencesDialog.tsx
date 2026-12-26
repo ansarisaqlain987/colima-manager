@@ -206,10 +206,17 @@ export function PreferencesDialog({
 
   const handleReset = async () => {
     setResetMessage(null);
-    const outcome = await onReset();
-    setResetConfirming(false);
-    if (outcome.resetApplied && !outcome.warning) {
-      setResetMessage('Preferences reset to defaults. Launch at login was turned off.');
+    setProfileError(null);
+    setProfileSaving(true);
+    try {
+      const outcome = await onReset();
+      setResetConfirming(false);
+      setProfileError(outcome.profileError);
+      if (outcome.resetApplied && !outcome.warning && !outcome.profileError) {
+        setResetMessage('Preferences reset to defaults. Launch at login was turned off.');
+      }
+    } finally {
+      setProfileSaving(false);
     }
   };
 

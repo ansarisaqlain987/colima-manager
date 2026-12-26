@@ -329,7 +329,10 @@ function App() {
     // first profile) through the same path as the profile switcher.
     const nextProfile = profiles.find((profile) => profile.name === 'default') ?? profiles[0];
     if (!busy && nextProfile && nextProfile.name !== selectedProfile) {
-      await selectProfile(nextProfile.name);
+      const selection = await selectProfile(nextProfile.name);
+      if (!selection.ok && selection.error) {
+        return { ...outcome, profileError: selection.error };
+      }
     }
     return outcome;
   };

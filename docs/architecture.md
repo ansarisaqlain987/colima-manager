@@ -179,10 +179,12 @@ state. Mutations are serialized through a queue so an older full `Preferences`
 response cannot overwrite a newer one. The returned snapshot is applied to
 state—for example, launch at login uses the boolean actually read back by the
 backend. A failed mutation keeps the previous value and shows the inline
-error. `resetPreferences` resolves with `{ resetApplied, warning }`: a warning
-means the persisted reset succeeded but launch-at-login cleanup or readback
-did not, and its reset snapshot is still applied (only a hard error means the
-persisted reset failed). `preferencesWithDefaults`/`isRefreshIntervalSeconds` in
+error. `resetPreferences` resolves with `{ resetApplied, warning, profileError }`:
+the hook leaves `profileError` null and the app's reset handler sets it when
+the post-reset profile selection is rejected. A warning means the persisted
+reset succeeded but launch-at-login cleanup or readback did not, and its reset
+snapshot is still applied (only a hard error means the persisted reset
+failed). `preferencesWithDefaults`/`isRefreshIntervalSeconds` in
 `src/lib/colima.ts` also normalize malformed payloads and intervals, falling
 back to the 10-second default.
 
@@ -302,11 +304,16 @@ back to the 10-second default.
   by `set_launch_at_login`. **Reset to defaults** clears the five persisted
   fields, disables launch at login, and, after a successful reset, selects
   `default` or the first profile when possible and when no operation is busy;
-  it shows an outcome message. A hard reset error (the persisted reset failed)
+  it shows an outcome message unless that reset-triggered selection is
+  rejected. A rejected selection keeps the previous profile, shows the same
+  inline error under **Default profile** (with the profile row busy while the
+  selection request runs), and suppresses the success message even though the
+  reset snapshot still applies. A hard reset error (the persisted reset failed)
   keeps the previous values and selection and shows the error; a partial reset
   (persisted reset succeeded, launch-at-login cleanup warned) applies the
   returned snapshot, shows the warning under Settings file, and still selects
-  `default` or the first profile. Copy failures and the tray
+  `default` or the first profile; a selection failure is shown alongside that
+  warning. Copy failures and the tray
   reminder (closing the window hides it; use **Open App**) are also shown.
 - **Activity** shows an action-specific phase, elapsed time, live stdout/stderr
   tail, Copy log, and a warning-labelled Cancel operation with an
