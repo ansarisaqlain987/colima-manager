@@ -5,9 +5,13 @@ A desktop application for managing [Colima](https://github.com/colima-dev/colima
 Features include multi-profile management, start configuration with presets,
 auto-refreshing status, streamed operation logs with cancellation, confirmed
 restart/update/prune/delete lifecycle actions, and first-run/diagnostics
-guidance. Stop and other lifecycle actions explain their impact in accessible
-dialogs; Delete requires typing the profile name, and Stop warns about
-Kubernetes and offers a warned force-stop option.
+guidance. macOS integration adds launch-at-login and open-window-at-launch
+settings, single-instance window focusing, notifications for operations
+finished while the window is hidden or minimized, and a tray tooltip that shows
+the selected profile and status with a Refresh item. Stop and other lifecycle
+actions explain their impact in accessible dialogs; Delete requires typing the
+profile name, and Stop warns about Kubernetes and offers a warned force-stop
+option.
 
 > Before making any changes, read `AGENTS.md` for repository conventions and
 > workflow, then use the [developer documentation](docs/README.md) for
@@ -58,8 +62,14 @@ Use `pnpm` for all commands in this repository.
 - `TAURI_DEV_HOST` can override the Tauri dev host
 - Rust crate name: `colima_manager_lib`
 - The app is a macOS menu-bar accessory app with no Dock icon. The first launch
-  shows the window; later launches start hidden. Use the tray menu's **Open
-  App** item to show the window; closing the window hides it again.
+  always shows the window; later launches show it only when **Open window at
+  launch** is enabled (default off). Use the tray menu's **Open App** item to
+  show the window; closing the window hides it again. **Launch at login** uses
+  a macOS `LaunchAgent`, and a second launch or reopen focuses the existing
+  window. The tray tooltip shows `Colima Manager — <profile>: Running|Stopped|Unavailable`
+  and **Refresh** re-reads status. Operations that finish while the window is
+  hidden or minimized post a notification; macOS System Settings manages
+  notification permission.
 
 ## Where to Look First
 

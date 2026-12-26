@@ -8,6 +8,7 @@ import {
   type ColimaProfile,
   type ColimaProfileList,
   type ColimaStatus,
+  type MacosSettings,
 } from './lib/colima';
 
 const api = vi.hoisted(() => ({
@@ -109,6 +110,9 @@ function defaultHandlers(): Record<string, Handler> {
     cancel_colima_operation: () => true,
     open_install_guide: () => undefined,
     open_update_guide: () => undefined,
+    get_macos_settings: () => ({ launch_at_login: false, open_window_at_launch: true }),
+    set_launch_at_login: (args) => (args as { enabled: boolean }).enabled,
+    set_open_window_at_launch: (args) => (args as { enabled: boolean }).enabled,
   };
 }
 
@@ -1017,5 +1021,126 @@ describe('onboarding and start options', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Disk can only grow/);
     expect(api.invoke).not.toHaveBeenCalledWith('colima_start', expect.anything());
+  });
+});
+
+describe('macOS settings', () => {
+  it('loads settings on mount and stays available when Colima is missing', async () => {
+    handlers.list_colima_profiles = () =>
+      Promise.reject(new Error('Colima executable not found in PATH. Install Colima or set COLIMA_PATH.'));
+    const pending = deferred<MacosSettings>();
+    handlers.get_macos_settings = () => pending.promise;
+
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Set up Colima' })).toBeInTheDocument();
+    const region = await screen.findByRole('region', { name: 'macOS settings' });
+    expect(within(region).getByRole('status')).toHaveTextContent('Loading macOS settings…');
+    expect(within(region).queryByRole('switch')).not.toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve({ launch_at_login: true, open_window_at_launch: false });
+      await Promise.resolve();
+    });
+
+    const launchAtLogin = await within(region).findByRole('switch', { name: 'Launch at login' });
+    expect(launchAtLogin).toBeChecked();
+    expect(within(region).getByRole('switch', { name: 'Open window at launch' })).not.toBeChecked();
+    expect(within(region).getByText(/The first launch always opens this window/)).toBeInTheDocument();
+    expect(within(region).getByText(/macOS notification permission is managed in System Settings/)).toBeInTheDocument();
+    expect(within(region).getByText(/menu-bar icon/)).toBeInTheDocument();
+    expect(api.invoke).toHaveBeenCalledWith('get_macos_settings');
+  });
+
+  it('invokes the matching commands with enabled and reflects the returned values', async () => {
+    handlers.get_macos_settings = () => ({ launch_at_login: false, open_window_at_launch: true });
+    const launchAtLogin = vi.fn(() => true);
+    const openWindowAtLaunch = vi.fn(() => false);
+    handlers.set_launch_at_login = launchAtLogin;
+    handlers.set_open_window_at_launch = openWindowAtLaunch;
+
+    render(<App />);
+
+    const launch = await screen.findByRole('switch', { name: 'Launch at login' });
+    const openWindow = screen.getByRole('switch', { name: 'Open window at launch' });
+    expect(launch).not.toBeChecked();
+    expect(openWindow).toBeChecked();
+
+    fireEvent.click(launch);
+    await waitFor(() => expect(launchAtLogin).toHaveBeenCalledWith({ enabled: true }));
+    await waitFor(() => expect(launch).toBeChecked());
+
+    fireEvent.click(openWindow);
+    await waitFor(() => expect(openWindowAtLaunch).toHaveBeenCalledWith({ enabled: false }));
+    await waitFor(() => expect(openWindow).not.toBeChecked());
+  });
+
+  it('disables the toggle while saving and applies the actual returned value', async () => {
+    handlers.get_macos_settings = () => ({ launch_at_login: true, open_window_at_launch: true });
+    const pending = deferred<boolean>();
+    const launchAtLogin = vi.fn(() => pending.promise);
+    handlers.set_launch_at_login = launchAtLogin;
+
+    render(<App />);
+
+    const launch = await screen.findByRole('switch', { name: 'Launch at login' });
+    expect(launch).toBeChecked();
+    fireEvent.click(launch);
+    await waitFor(() => expect(launchAtLogin).toHaveBeenCalledWith({ enabled: false }));
+
+    expect(launch).toBeDisabled();
+    expect(launch).toBeChecked();
+    expect(screen.getByText('Saving…')).toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve(true);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(launch).not.toBeDisabled());
+    expect(launch).toBeChecked();
+    expect(screen.queryByText('Saving…')).not.toBeInTheDocument();
+  });
+
+  it('shows a load error with Retry and reloads the settings', async () => {
+    let attempts = 0;
+    handlers.get_macos_settings = () => {
+      attempts += 1;
+      return attempts === 1
+        ? Promise.reject(new Error('settings store unavailable'))
+        : { launch_at_login: false, open_window_at_launch: true };
+    };
+
+    render(<App />);
+
+    const region = await screen.findByRole('region', { name: 'macOS settings' });
+    expect(await within(region).findByRole('alert')).toHaveTextContent(
+      'Could not load macOS settings: settings store unavailable',
+    );
+    expect(within(region).queryByRole('switch')).not.toBeInTheDocument();
+
+    fireEvent.click(within(region).getByRole('button', { name: 'Retry' }));
+
+    const launch = await within(region).findByRole('switch', { name: 'Launch at login' });
+    expect(launch).not.toBeChecked();
+    expect(within(region).queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.invoke.mock.calls.filter(([command]) => command === 'get_macos_settings')).toHaveLength(2);
+  });
+
+  it('shows an inline error and keeps the previous value when saving fails', async () => {
+    handlers.get_macos_settings = () => ({ launch_at_login: false, open_window_at_launch: true });
+    handlers.set_launch_at_login = () => Promise.reject(new Error('autostart unavailable'));
+
+    render(<App />);
+
+    const region = await screen.findByRole('region', { name: 'macOS settings' });
+    const launch = await within(region).findByRole('switch', { name: 'Launch at login' });
+    fireEvent.click(launch);
+
+    expect(await within(region).findByRole('alert')).toHaveTextContent(
+      'Could not update Launch at login: autostart unavailable',
+    );
+    expect(launch).not.toBeChecked();
+    expect(launch).not.toBeDisabled();
   });
 });

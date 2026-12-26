@@ -12,7 +12,7 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `5a49c3a` (2026-12-26). Trust the
+The docs describe the code based on `main` @ `865598d` (2026-12-26). Trust the
 code if it differs, then fix the docs in the same change.
 
 ## Mental model
@@ -21,12 +21,16 @@ code if it differs, then fix the docs in the same change.
   `src/App.css`). The `useColima` hook owns status/profile/diagnostic/action
   state; shared types and pure helpers live in `src/lib/colima.ts`.
 - Tauri 2 + Rust host in `src-tauri/src/lib.rs` (pure CLI helpers in
-  `src-tauri/src/cli.rs`); `main.rs` is only bootstrap.
-- Thirteen registered commands: `get_colima_status`, `list_colima_profiles`,
+  `src-tauri/src/cli.rs`, startup settings in `src-tauri/src/settings.rs`,
+  notification gating/copy in `src-tauri/src/notifications.rs`); `main.rs` is
+  only bootstrap. The single-instance, autostart, and notification plugins are
+  Rust-owned.
+- Sixteen registered commands: `get_colima_status`, `list_colima_profiles`,
   `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
   `colima_start`, `colima_stop`, `colima_restart`, `colima_update`,
   `colima_prune`, `colima_delete`, `open_install_guide`, and
-  `open_update_guide`.
+  `open_update_guide`, `get_macos_settings`, `set_launch_at_login`, and
+  `set_open_window_at_launch`.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem itself.
 - The selected profile is shared by window/tray and persisted in the app config
@@ -46,8 +50,29 @@ code if it differs, then fix the docs in the same change.
   operation runs the dialog stays open with a Cancel operation control wired
   to the same `cancelOperation` state as the Activity panel. All operation
   paths share the operation lock and Activity log.
-- The app is a macOS menu-bar accessory app: first launch shows the window;
-  later launches start hidden and use the tray menu. Window close hides.
+- The app is a macOS menu-bar accessory app: the first launch always shows the
+  window; later launches show it only when **Open window at launch** is enabled
+  (default off), otherwise they start hidden in the tray. Window close hides
+  it. The tray uses the dedicated `tray-template.png`, a dynamic
+  `Colima Manager — <profile>: Running|Stopped|Unavailable` tooltip
+  (`Checking…` initially), and a **Refresh** item.
+- The single-instance plugin is registered first. A second launch and the macOS
+  `RunEvent::Reopen` handler call `show_main_window`, which shows and focuses
+  the existing window.
+- `MacosSettingsPanel` is rendered even when Colima is missing or unavailable.
+  It loads `get_macos_settings` and saves the labelled **Launch at login** and
+  **Open window at launch** switches, with loading/retry, saving state, inline
+  errors, and the backend's actual returned boolean. **Launch at login** uses
+  the autostart plugin's macOS `LaunchAgent`; **Open window at launch** is
+  stored in `<app_config_dir>/settings.json` as
+  `{ "open_window_at_launch": bool }` (default false; unknown fields
+  preserved). The main window is configured `visible:false`.
+- After a guarded operation's result is known, Rust notifies only when the main
+  window is hidden or minimized, for both success and failure. Titles are
+  `Colima <action> finished` / `failed`; bodies name the profile and never
+  include raw stderr. Visible-window operations do not notify, and show errors
+  are ignored. There is no notification toggle or permission command; macOS
+  System Settings manages permission.
 - Both frontend and backend rely on a shared shape:
   `active`, `container_runtime`, `cpu`, `memory`, `disk`, `kubernetes`.
 - Profile-list JSON is normalized to `ColimaProfile`; its captured fixture is
@@ -58,7 +83,9 @@ code if it differs, then fix the docs in the same change.
 - **Register every Tauri command** in `tauri::generate_handler![]` in
   `src-tauri/src/lib.rs`. The frontend's `invoke` name must match exactly.
 - **Use snake_case JSON fields.** Rust `ColimaStatus` has `container_runtime`
-  and the TS interface uses the same. Change both sides together.
+  and the TS interface uses the same. `MacosSettings` uses `launch_at_login`
+  and `open_window_at_launch`, and `settings.json` uses
+  `open_window_at_launch`. Change both sides together.
 - **Do not block the event loop.** Keep blocking `Command::output()` work
   inside `tauri::async_runtime::spawn_blocking`, as the existing commands do.
 - **No shell strings.** Use `Command::arg(...)` for each argument. Do not pass
@@ -72,10 +99,29 @@ code if it differs, then fix the docs in the same change.
 - **Use pnpm only.** Do not introduce npm/yarn scripts or lockfiles.
 - **Tauri capabilities are intentionally minimal** (`core:default`). Add new
   permissions only when the feature genuinely needs them, and update the
-  capability file.
-- **First launch differs from normal launch.** The first run shows the window
-  and writes a `first-run-complete` marker; later runs start hidden. If you test
-  via `pnpm tauri dev`, use the tray menu's **Open App** after that.
+  capability file. The single-instance, autostart, and notification plugins are
+  Rust-owned: do not add JS plugin packages or capability permissions for
+  them. Notification permission is managed in macOS System Settings.
+- **Startup follows the persisted preference.** The first run always shows the
+  window and writes a `first-run-complete` marker; later runs show it only when
+  `open_window_at_launch` is true (default false). Load and save through
+  `SettingsStore` in `<app_config_dir>/settings.json`, preserving unknown
+  fields. Keep the main window `visible:false` to avoid a flash; window close
+  still hides it.
+- **Register single-instance first and reuse the window.** Its callback and the
+  macOS `RunEvent::Reopen` handler must call `show_main_window`, showing and
+  focusing the existing window instead of opening a second one.
+- **Notifications are hidden-window only.** After a guarded operation's result
+  is known, notify both success and failure only when the main window is hidden
+  or minimized. Use `Colima <action> finished` / `failed` with the profile in
+  the body, never raw stderr; visible operations do not notify, show errors are
+  ignored, and there is no notification permission command or toggle.
+- **Keep the tray in sync.** Use the dedicated `tray-template.png` with
+  `.icon_templated(...)`, keep the tooltip on
+  `Colima Manager — <profile>: Running|Stopped|Unavailable` (initial
+  `Checking…`), and keep **Refresh** refreshing tray status and emitting
+  `colima-status-changed`. Open App, Status, Start/Stop, Quit, and close-to-tray
+  behavior stay intact.
 - **Operations are serialized.** Start, stop, restart, update, prune, delete,
   and the tray toggle must go through the shared `OperationState` guard so
   overlapping operations get rejected cleanly.
@@ -166,27 +212,55 @@ code if it differs, then fix the docs in the same change.
 
 ### Change tray or window lifecycle
 
-1. The relevant setup is in `src-tauri/src/lib.rs` (`run`, `OperationState`,
-   `SelectedProfile`, stored `TrayItems`, the tray builder, and
-   `.on_window_event`).
+1. The relevant setup is in `src-tauri/src/lib.rs` (`run` and plugin
+   registration with single-instance first, `OperationState`, `SelectedProfile`,
+   `SettingsStore`, stored `TrayItems`, the tray builder with
+   `tray-template.png` and `tray_tooltip`, `.on_menu_event`,
+   `.on_window_event`, and `RunEvent::Reopen`). Startup settings and
+   notification behavior live in `settings.rs` and `notifications.rs`.
 2. Keep the frontend and tray behavior consistent when both can trigger the
    same state change; use the `colima-status-changed`, `colima-error`,
    `colima-operation-output`, and operation started/finished events rather than
    duplicating state logic. Tray actions must use the selected profile.
-3. Verify window close hides to tray, tray actions refresh the window, and
-   tray failures show the window and emit an error.
+3. Verify window close hides to tray, **Open App**, Start/Stop, and **Quit**
+   stay intact, tray actions refresh the window and tooltip, **Refresh**
+   refreshes status, and tray failures show the window and emit an error. A
+   second launch or macOS reopen must show/focus the existing window.
 4. Update [architecture.md](architecture.md).
+
+### Change macOS startup settings or notifications
+
+1. Settings: update `AppSettings`/`SettingsStore` in `settings.rs`, the settings
+   commands and `should_show_main_window` use in `lib.rs`, the `MacosSettings`
+   type in `src/lib/colima.ts`, and `MacosSettingsPanel`. Keep
+   `<app_config_dir>/settings.json` snake_case and preserve unknown keys;
+   `launch_at_login` is owned by the autostart plugin, not `settings.json`.
+2. Notifications: update `should_notify_for_window_state` and
+   `operation_notification` in `notifications.rs` and the call from
+   `run_guarded_operation`. Keep them hidden/minimized-only, for both success
+   and failure, without raw stderr.
+3. Keep these plugins Rust-only: no JS plugin packages or capability
+   permissions, and no notification permission command or toggle (macOS System
+   Settings manages permission). Keep the main window `visible:false`.
+4. Add focused Rust/Vitest tests, then verify launch at login, single
+   instance/reopen, hidden-window notifications, the startup preference, and
+   tray tooltip/refresh with a built `.app` where needed; unit tests cannot
+   fully cover those macOS integrations.
+5. Update [architecture.md](architecture.md) and
+   [development.md](development.md) as needed.
 
 ### Add a dependency, permission, or config key
 
 1. JS dependency: use `pnpm add`, commit `package.json` and
    `pnpm-lock.yaml` when approved.
 2. Rust dependency: edit `src-tauri/Cargo.toml`; the lockfile updates through
-   Cargo.
+   Cargo. Rust-only plugins such as single-instance, autostart, and
+   notifications do not add JS packages; initialize and call them from Rust.
 3. Tauri permission: edit `src-tauri/capabilities/default.json` and explain why
-   it is needed.
-4. App setting: edit `src-tauri/tauri.conf.json`; macOS metadata goes in
-   `src-tauri/Info.plist`.
+   it is needed. Do not add capability permissions for Rust-owned plugins.
+4. App/window config: edit `src-tauri/tauri.conf.json`; runtime startup
+   preferences go through `SettingsStore` in `<app_config_dir>/settings.json`
+   (preserve unknown fields), and macOS metadata goes in `src-tauri/Info.plist`.
 5. Update the matching documentation and run the full baseline in
    [development.md](development.md#after-changing-code).
 
@@ -230,6 +304,10 @@ Before handing work back:
 
 - [ ] The requested behaviour is implemented and tested in the real app when
       runtime behaviour changed (`pnpm tauri dev`).
+- [ ] For macOS integration changes, a built `.app` was used to check launch at
+      login, single-instance/reopen, hidden-window notifications, the startup
+      preference, and tray tooltip/refresh where applicable; unit tests cannot
+      fully cover those.
 - [ ] `pnpm verify` passes — the shared pipeline used by the pre-commit hook and
       Dockerfile — plus any targeted checks in
       [development.md](development.md#after-changing-code).

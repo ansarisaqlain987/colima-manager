@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-26, based on `main` @ `5a49c3a`.
+**Documentation snapshot:** 2026-12-26, based on `main` @ `865598d`.
 
 ## Read in this order
 
@@ -33,16 +33,27 @@ belongs, and what to run after making a change.
   [Colima](https://github.com/colima-dev/colima) VM.
 - Built with **Tauri 2**: a React 19 + TypeScript 5.8 + Vite 7 frontend in
   `src/`, and a Rust backend in `src-tauri/`.
-- The frontend invokes profile, diagnostics, operation, and guide commands:
+- The frontend invokes profile, diagnostics, operation, guide, and macOS
+  settings commands:
   `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
   `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
   `colima_restart`, `colima_update`, `colima_prune`, `colima_delete`,
-  `open_install_guide`, and `open_update_guide`. The backend runs the user's
-  `colima` CLI and returns typed status/profile data or error detail strings.
+  `open_install_guide`, `open_update_guide`, `get_macos_settings`,
+  `set_launch_at_login`, and `set_open_window_at_launch`. The backend runs the
+  user's `colima` CLI and returns typed status/profile or settings data, or
+  error detail strings.
 - It is an accessory app (`LSUIElement`): it has no Dock icon and lives in the
-  menu bar. The first launch shows its window; later launches start hidden,
-  and the tray menu's **Open App** item shows the window again. Closing the
-  window hides it.
+  menu bar. The first launch always shows its window; later launches show it
+  only when **Open window at launch** is enabled (default off). The tray
+  menu's **Open App** item shows the window again, and closing the window hides
+  it. A second launch or macOS reopen shows and focuses the existing window.
+- The **macOS settings** panel (available even when Colima is missing) saves
+  **Launch at login** (macOS `LaunchAgent` autostart) and **Open window at
+  launch** (stored in `<app_config_dir>/settings.json`). Operations that finish
+  while the window is hidden or minimized post a success/failure notification;
+  macOS System Settings manages notification permission. The tray uses a
+  dedicated template icon, shows `Colima Manager — <profile>: Running|Stopped|Unavailable`
+  in its tooltip, and has a **Refresh** item.
 - It manages multiple Colima profiles: a selected profile drives status,
   start/stop, lifecycle, and tray actions and survives restart. The UI includes
   a new-profile flow, prefilled start options and presets, live refresh with a

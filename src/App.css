@@ -1351,6 +1351,254 @@ body {
   }
 }
 
+.macos-settings {
+  margin-bottom: 1.25rem;
+  padding: 1.1rem 1.25rem;
+  border-radius: 16px;
+  color: #1a1a1a;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12);
+}
+
+.macos-settings h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+
+.macos-settings-intro {
+  margin-top: 0.35rem;
+  color: #5a5a5a;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.macos-settings-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+  color: #5a5a5a;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.macos-settings-spinner {
+  display: inline-block;
+  flex: none;
+  width: 0.85rem;
+  height: 0.85rem;
+  border: 2px solid rgba(67, 56, 202, 0.2);
+  border-top-color: #4338ca;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.macos-settings-load-error {
+  margin-top: 0.85rem;
+  color: #b91c1c;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.macos-settings-retry {
+  flex: none;
+  margin-top: 0.6rem;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.8rem;
+}
+
+.macos-settings-subheading {
+  margin: 1rem 0 0;
+  color: #1a1a1a;
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.macos-settings-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.macos-setting {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.macos-setting-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.macos-setting-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.macos-setting-label {
+  display: block;
+  color: #1a1a1a;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.macos-setting-description {
+  margin-top: 0.2rem;
+  color: #5a5a5a;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.macos-setting-control {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 2.7rem;
+}
+
+.macos-switch {
+  position: relative;
+  flex: none;
+  width: 2.7rem;
+  height: 1.55rem;
+  margin: 0.1rem 0 0;
+  border: 1px solid #b9b9c9;
+  border-radius: 999px;
+  background: #d4d4d8;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.macos-switch::after {
+  position: absolute;
+  top: 50%;
+  left: 0.17rem;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  content: '';
+  transform: translateY(-50%);
+  transition: transform 0.18s ease;
+}
+
+.macos-switch:checked {
+  border-color: #4338ca;
+  background: #4338ca;
+}
+
+.macos-switch:checked::after {
+  transform: translate(1.1rem, -50%);
+}
+
+.macos-switch:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.macos-setting-saving {
+  color: #5a5a5a;
+  font-size: 0.68rem;
+  line-height: 1.2;
+}
+
+.macos-setting-error {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid rgba(185, 28, 28, 0.15);
+  color: #b91c1c;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.macos-settings-info {
+  margin-top: 0.75rem;
+}
+
+.macos-settings-info p {
+  margin-top: 0.2rem;
+  color: #5a5a5a;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  .macos-settings {
+    color: #e8e8e8;
+    background: rgba(30, 30, 50, 0.95);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+  }
+
+  .macos-settings h2,
+  .macos-settings-subheading,
+  .macos-setting-label {
+    color: #f0f0f0;
+  }
+
+  .macos-settings-intro,
+  .macos-settings-loading,
+  .macos-setting-description,
+  .macos-setting-saving,
+  .macos-settings-info p {
+    color: #bbb;
+  }
+
+  .macos-settings-spinner {
+    border-color: rgba(165, 180, 252, 0.3);
+    border-top-color: #a5b4fc;
+  }
+
+  .macos-settings-load-error,
+  .macos-setting-error {
+    color: #fca5a5;
+  }
+
+  .macos-setting {
+    border-color: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .macos-setting-error {
+    border-top-color: rgba(252, 165, 165, 0.2);
+  }
+
+  .macos-switch {
+    border-color: #555;
+    background: #3f3f5c;
+  }
+
+  .macos-switch:checked {
+    border-color: #818cf8;
+    background: #6366f1;
+  }
+}
+
+@media (max-width: 560px) {
+  .macos-setting {
+    padding: 0.7rem 0.75rem;
+  }
+
+  .macos-setting-row {
+    gap: 0.75rem;
+  }
+}
+
 .lifecycle-card {
   margin-bottom: 1.25rem;
   padding: 1.1rem 1.25rem;

@@ -1,6 +1,6 @@
 # Architecture
 
-**Snapshot:** 2026-12-26, based on `main` @ `5a49c3a`.
+**Snapshot:** 2026-12-26, based on `main` @ `865598d`.
 
 This document describes how the application is wired at this snapshot. Update
 it whenever a command, data flow, lifecycle rule, or security boundary changes.
@@ -15,23 +15,26 @@ Colima Manager has three layers:
 | Rust host  | `src-tauri/src/`             | Tauri setup, tray menu, window lifecycle, CLI invocation, status parsing.            |
 | Colima CLI | external `colima` executable | Owns the VM and container runtime; the Rust host only invokes it as a child process. |
 
-There is no HTTP API, database, or remote service. All application state lives
-in React state or the Colima CLI's own state.
+There is no HTTP API, database, or remote service. Application state lives in
+React state, app config files (`selected-profile`, `settings.json`, the
+first-run marker), and the Colima CLI's own state.
 
 ```text
-React UI (App.tsx, useColima hook)
+React UI (App.tsx, useColima hook, MacosSettingsPanel)
    │  invoke("get_colima_status")
    │  invoke("colima_start" | "colima_stop" | "colima_restart")
    │  invoke("colima_update" | "colima_prune" | "colima_delete")
+   │  invoke("get_macos_settings" | "set_launch_at_login" | "set_open_window_at_launch")
    ▼
-Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs)
+Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs, settings store in settings.rs)
    │  spawn_blocking(Command::new(resolved colima))
    ▼
 colima status --json / colima <start|stop|restart|update|prune|delete>
    │  stdout + stderr
    ▼
-Rust structs / Result<_, String> ──► React status state / action error banner
+Rust structs / Result<_, String> ──► React status state / action error banner / macOS settings panel
 colima-operation-output events ──► React activity log
+guarded operation result ──► notification when the window is hidden or minimized
 ```
 
 The tray menu is built in Rust. Its **Start/Stop Colima** item can call the
@@ -42,30 +45,41 @@ same command functions without involving the React UI.
 1. [`src-tauri/src/main.rs`](../src-tauri/src/main.rs) calls
    `fix_path_env::fix()` so a Finder-launched app sees the login shell's
    `PATH`, then calls `colima_manager_lib::run()`.
-2. [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) builds the Tauri app. In
-   `setup`, it registers the shared `OperationState` and tray item state, then
-   checks for a `first-run-complete` marker in the app config directory. On
-   first launch it shows and focuses the window and writes the marker;
-   subsequent launches hide the window. Setup also builds a tray with the
-   app icon, a tooltip, and an initial status update.
-3. The tray menu contains **Open App**, a disabled **Status** item, a
-   **Start Colima** / **Stop Colima** toggle, and **Quit**.
-4. `Open App` shows, unminimizes, and focuses the window. `Quit` calls
-   `app.exit(0)`.
+2. [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) registers the
+   single-instance plugin first, then the autostart plugin (using
+   `MacosLauncher::LaunchAgent` on macOS) and the notification plugin. The main
+   window in [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json) is
+   configured `visible:false` to avoid a flash.
+3. In `setup`, the app manages the shared `OperationState`, the
+   `SelectedProfile`, and a `SettingsStore` loaded from
+   `<app_config_dir>/settings.json`; it checks for a `first-run-complete`
+   marker. `should_show_main_window` returns true on the first run (which always
+   shows and focuses the window and writes the marker) and otherwise follows
+   `open_window_at_launch` (show and focus when true, hide when false). Setup
+   also builds the tray with the dedicated template icon, an initial
+   `Colima Manager — <profile>: Checking…` tooltip, and the menu described
+   below, then starts the initial status update.
+4. The tray menu contains **Open App**, **Refresh**, a disabled **Status**
+   item, a **Start Colima** / **Stop Colima** toggle, and **Quit**. `Open App`
+   shows, unminimizes, and focuses the window. `Refresh` refreshes tray status
+   and emits `colima-status-changed`. `Quit` calls `app.exit(0)`.
 5. The toggle disables itself, re-checks status, then runs the shared guarded
    start/stop operation. On success it emits `colima-status-changed` and
    refreshes tray labels. On failure it sets a failure label, re-enables the
    toggle, shows the main window, and emits `colima-error`.
 6. `CloseRequested` on a window is intercepted: the close is prevented and the
-   window is hidden instead. The app keeps running in the menu bar.
-
-Other normal quit paths, such as Cmd+Q or OS-initiated termination, are not
-intercepted.
+   window is hidden instead. The app keeps running in the menu bar. The macOS
+   `RunEvent::Reopen` handler and the single-instance callback both call
+   `show_main_window`, which shows, unminimizes, and focuses the existing
+   window, so a second launch or reopen does not create a new window.
+7. Other normal quit paths, such as Cmd+Q or OS-initiated termination, are not
+   intercepted.
 
 The app declares itself as a macOS accessory application (`LSUIElement` in
 [`src-tauri/Info.plist`](../src-tauri/Info.plist)): it has no Dock icon. On
-first launch the window is shown for onboarding; after that, the tray icon is
-the entry point.
+first launch the window is shown for onboarding; after that, later launches
+follow the **Open window at launch** preference (default off), and the tray
+icon is the entry point.
 
 ## Frontend
 
@@ -75,10 +89,10 @@ the entry point.
   `StrictMode` to `#root`.
 - [`src/App.tsx`](../src/App.tsx) composes the dashboard: profile switcher,
   selected-profile status, new-profile/start-options forms, activity drawer,
-  health panel, onboarding, and error banner.
+  health panel, macOS settings panel, onboarding, and error banner.
 - [`src/components/`](../src/components/) contains `ProfileSwitcher`,
-  `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `LifecycleActions`, and
-  `LifecycleDialog`.
+  `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `LifecycleActions`,
+  `LifecycleDialog`, and `MacosSettingsPanel`.
 - [`src/hooks/useColima.ts`](../src/hooks/useColima.ts) owns the status/action
   state machine, profile and diagnostics state, Tauri calls, polling,
   cancellation, and event listeners.
@@ -93,18 +107,18 @@ the entry point.
 
 ### State in `useColima`
 
-| State                                                     | Purpose                                                                                                                                                                                  |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `statusState`                                             | `loading`; `ready` with `ColimaStatus`, `stale`, and `error`; or `unavailable` with a message. A failed refresh keeps the last ready value but marks it stale.                           |
-| `profiles` / `selectedProfile`                            | The `colima list --json` summaries and the profile selected in the persisted backend state.                                                                                              |
+| State                                                     | Purpose                                                                                                                                                                                                                                                                |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `statusState`                                             | `loading`; `ready` with `ColimaStatus`, `stale`, and `error`; or `unavailable` with a message. A failed refresh keeps the last ready value but marks it stale.                                                                                                         |
+| `profiles` / `selectedProfile`                            | The `colima list --json` summaries and the profile selected in the persisted backend state.                                                                                                                                                                            |
 | `operation: Operation \| null`                            | The window action/refresh sequence currently in flight: `start`, `stop`, `restart`, `update`, `prune`, or `delete`. Lifecycle, dialog, and refresh controls are disabled while non-null; the dialog's and Activity panel's Cancel operation controls remain available. |
-| `refreshing`                                              | True while a list+status refresh is in flight; drives the subtle "Updating..." footer text.                                                                                              |
-| `actionError: string \| null`                             | Persistent error from the latest action or tray event. It is cleared by Dismiss or the next action, never by a status refresh.                                                           |
-| `lastChecked: Date \| null`                               | Time of the most recent completed status request.                                                                                                                                        |
-| `operationLog: string[]`                                  | Last 400 stdout/stderr lines from `colima-operation-output`, cleared at the next action.                                                                                                 |
-| `operationStartedAt` / `cancelling`                       | Local elapsed-time anchor and whether cancellation has been requested.                                                                                                                   |
-| `diagnostics` / `diagnosticsLoading` / `diagnosticsError` | Health data from `get_diagnostics` and its independent loading/error state.                                                                                                              |
-| `requestVersion` / `actionInFlight`                       | Refs used to drop stale responses and reject a second action before React has rendered the busy state.                                                                                   |
+| `refreshing`                                              | True while a list+status refresh is in flight; drives the subtle "Updating..." footer text.                                                                                                                                                                            |
+| `actionError: string \| null`                             | Persistent error from the latest action or tray event. It is cleared by Dismiss or the next action, never by a status refresh.                                                                                                                                         |
+| `lastChecked: Date \| null`                               | Time of the most recent completed status request.                                                                                                                                                                                                                      |
+| `operationLog: string[]`                                  | Last 400 stdout/stderr lines from `colima-operation-output`, cleared at the next action.                                                                                                                                                                               |
+| `operationStartedAt` / `cancelling`                       | Local elapsed-time anchor and whether cancellation has been requested.                                                                                                                                                                                                 |
+| `diagnostics` / `diagnosticsLoading` / `diagnosticsError` | Health data from `get_diagnostics` and its independent loading/error state.                                                                                                                                                                                            |
+| `requestVersion` / `actionInFlight`                       | Refs used to drop stale responses and reject a second action before React has rendered the busy state.                                                                                                                                                                 |
 
 `refreshStatus()` first calls `list_colima_profiles`, then
 `get_colima_status({ profile: selected_profile })`, under one request number.
@@ -188,6 +202,15 @@ started/finished events (refresh when no local action is in flight).
 - A collapsible **Health and diagnostics** panel shows the executable path,
   discovery source, COLIMA_PATH value, Colima version, default profile state,
   platform, app version, Re-check, Copy diagnostics, and install/update guides.
+- The **macOS settings** panel is rendered even while Colima is missing or
+  unavailable. `MacosSettingsPanel` owns its load/save state and
+  invokes `get_macos_settings` on mount, showing a loading status and a load
+  error with **Retry**. It has labelled **Launch at login** and **Open window
+  at launch** switches: a switch is disabled while saving, applies the actual
+  boolean returned by its set command, and shows an inline error while
+  retaining the previous value. Its copy explains first-launch behavior,
+  hidden-window notifications and the macOS System Settings permission path,
+  and close-to-tray. It has no notification toggle.
 - **Activity** shows an action-specific phase, elapsed time, live stdout/stderr
   tail, Copy log, and a warning-labelled Cancel operation with an
   action-specific cancellation warning while a window action is running. It
@@ -207,21 +230,24 @@ spawns processes, opens sockets, or reads files itself.
 registers them with `tauri::generate_handler![...]`. Pure CLI helpers and their
 data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs).
 
-| Command                   | Arguments                                               | What it runs                                                                                                                                         | Returns                             |
-| ------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `get_colima_status`       | optional `profile`                                      | `colima --profile <name> status --json`                                                                                                              | `Result<ColimaStatus, String>`      |
-| `list_colima_profiles`    | none                                                    | `colima list --json`                                                                                                                                 | `Result<ColimaProfileList, String>` |
-| `set_selected_profile`    | `profile`                                               | Persists the selection and updates tray state                                                                                                        | `Result<(), String>`                |
-| `cancel_colima_operation` | none                                                    | Sets the cancellation flag on a running action                                                                                                       | `bool`                              |
-| `get_diagnostics`         | none                                                    | Reads path, version, profiles, and platform                                                                                                          | `Result<ColimaDiagnostics, String>` |
-| `colima_start`            | optional `ColimaStartArgs`                              | `colima start` plus any supplied flags                                                                                                               | `Result<(), String>`                |
-| `colima_stop`             | optional `ColimaStopArgs` (`profile`, `force`)          | `colima [--profile <name>] stop [--force]`                                                                                                           | `Result<(), String>`                |
-| `colima_restart`          | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> restart`                                                                                                                    | `Result<(), String>`                |
-| `colima_update`           | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> update`                                                                                                                     | `Result<(), String>`                |
-| `colima_prune`            | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> prune --force`                                                                                                              | `Result<(), String>`                |
-| `colima_delete`           | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force --data` | `Result<(), String>`                |
-| `open_install_guide`      | none                                                    | macOS `open` on the Colima install URL                                                                                                               | `Result<(), String>`                |
-| `open_update_guide`       | none                                                    | macOS `open` on the Colima update guide                                                                                                              | `Result<(), String>`                |
+| Command                     | Arguments                                               | What it runs                                                                                                                                                | Returns                             |
+| --------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `get_colima_status`         | optional `profile`                                      | `colima --profile <name> status --json`                                                                                                                     | `Result<ColimaStatus, String>`      |
+| `list_colima_profiles`      | none                                                    | `colima list --json`                                                                                                                                        | `Result<ColimaProfileList, String>` |
+| `set_selected_profile`      | `profile`                                               | Persists the selection and updates tray state                                                                                                               | `Result<(), String>`                |
+| `cancel_colima_operation`   | none                                                    | Sets the cancellation flag on a running action                                                                                                              | `bool`                              |
+| `get_diagnostics`           | none                                                    | Reads path, version, profiles, and platform                                                                                                                 | `Result<ColimaDiagnostics, String>` |
+| `colima_start`              | optional `ColimaStartArgs`                              | `colima start` plus any supplied flags                                                                                                                      | `Result<(), String>`                |
+| `colima_stop`               | optional `ColimaStopArgs` (`profile`, `force`)          | `colima [--profile <name>] stop [--force]`                                                                                                                  | `Result<(), String>`                |
+| `colima_restart`            | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> restart`                                                                                                                           | `Result<(), String>`                |
+| `colima_update`             | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> update`                                                                                                                            | `Result<(), String>`                |
+| `colima_prune`              | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> prune --force`                                                                                                                     | `Result<(), String>`                |
+| `colima_delete`             | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force --data` | `Result<(), String>`                |
+| `open_install_guide`        | none                                                    | macOS `open` on the Colima install URL                                                                                                                      | `Result<(), String>`                |
+| `open_update_guide`         | none                                                    | macOS `open` on the Colima update guide                                                                                                                     | `Result<(), String>`                |
+| `get_macos_settings`        | none                                                    | Reads actual autostart state and the stored startup preference                                                                                              | `Result<MacosSettings, String>`     |
+| `set_launch_at_login`       | `enabled`                                               | Enables/disables login autostart and returns the actual state                                                                                               | `Result<bool, String>`              |
+| `set_open_window_at_launch` | `enabled`                                               | Persists the startup window preference and returns the stored value                                                                                         | `Result<bool, String>`              |
 
 The six Colima operation commands are `async`, hand blocking process work to
 `tauri::async_runtime::spawn_blocking`, and share `run_guarded_operation`. It
@@ -230,7 +256,32 @@ so a second operation is rejected. An action that passes its preconditions
 streams stdout/stderr lines through `colima-operation-output` events with
 `{ action, stream, line }` payloads, and emits `colima-operation-started` /
 `colima-operation-finished` with `{ action, profile }` (finished also has
-`success`). `set_selected_profile` and the guide openers are synchronous.
+`success`). `set_selected_profile` and the guide openers are synchronous, as
+are the three macOS settings commands.
+
+### macOS settings and startup
+
+`get_macos_settings` returns `MacosSettings` (`launch_at_login`,
+`open_window_at_launch`). `launch_at_login` comes from the autostart plugin's
+current enabled state; `open_window_at_launch` comes from `SettingsStore` in
+`settings.rs`. `set_launch_at_login({ enabled })` enables or disables the macOS
+login item through the autostart plugin, then reads and returns the actual
+state. On macOS the plugin is configured with `MacosLauncher::LaunchAgent`.
+`set_open_window_at_launch({ enabled })` saves the preference and returns the
+stored value.
+
+`AppSettings` is stored at `<app_config_dir>/settings.json` as
+`{ "open_window_at_launch": bool }` and defaults to false. Missing, unreadable,
+or malformed files fall back to defaults; unknown fields in the file are kept
+when the store saves. Saves create the config directory. The
+`first-run-complete` marker lives beside it. `should_show_main_window(first_run,
+settings)` returns true for the first run; later launches mirror
+`open_window_at_launch`. The window config is `visible:false` so a hidden
+launch does not flash.
+
+The single-instance, autostart, and notification plugins are initialized in
+`lib.rs` and called only from Rust; no JS plugin packages or plugin capability
+permissions are added.
 
 ### Profile selection
 
@@ -326,7 +377,7 @@ Both the window and tray operate on the selected profile. Start options can
 change CPU, memory, disk, architecture, runtime, and mount type for that
 profile. Start, stop, restart, update, prune, and delete fall back to the
 selected profile when `profile` is omitted. Lifecycle actions are window-only;
-the tray remains a Start/Stop toggle.
+the tray still only starts and stops Colima.
 
 ### Colima executable resolution
 
@@ -373,15 +424,38 @@ error objects. The shared status fixture includes `kubernetes: false`.
 versions, `ColimaExecutableInfo` (path, source, COLIMA_PATH value, error),
 Colima version/error, optional default-profile summary, and selected profile.
 
+`MacosSettings` is the serialized shape returned by `get_macos_settings` and is
+mirrored by the TypeScript interface in `src/lib/colima.ts`:
+
+| Field                   | Rust type | TypeScript type | Meaning                                                     |
+| ----------------------- | --------- | --------------- | ----------------------------------------------------------- |
+| `launch_at_login`       | `bool`    | `boolean`       | Actual macOS login-autostart state read from the plugin.    |
+| `open_window_at_launch` | `bool`    | `boolean`       | Stored preference; default false (window hidden at launch). |
+
+The setter commands return the resulting boolean. On disk,
+`<app_config_dir>/settings.json` holds `open_window_at_launch` (plus any
+preserved unknown fields); `launch_at_login` is owned by the autostart plugin,
+not `settings.json`. Rust tests cover the snake_case serialization and settings
+persistence.
+
 ## Tray and window behavior
 
-- The tray uses the app's default window icon as a template icon, a tooltip,
-  and a built menu.
+- The tray uses the dedicated
+  [`src-tauri/icons/tray-template.png`](../src-tauri/icons/tray-template.png)
+  template icon (`.icon_templated(...)`), a tooltip, and a built menu. Its
+  initial tooltip is `Colima Manager — <profile>: Checking…`.
+- The tray menu contains **Open App**, **Refresh**, a disabled **Status**
+  item, the **Start Colima** / **Stop Colima** toggle, and **Quit**. **Refresh**
+  calls `spawn_update_tray_items` and emits `colima-status-changed` so the
+  window refreshes too; the existing Open App, Status, Start/Stop, and Quit
+  behavior is unchanged.
 - `spawn_update_tray_items` reads the shared tray item state and selected
   profile, runs the profile-specific status command, and sets the disabled
-  Status item text to that profile plus a green/red/white dot and the toggle
-  text to Start/Stop. Errors disable the toggle and use different labels for a
-  missing CLI vs. another unavailable state.
+  Status item text to that profile plus a green/red/white dot, the toggle text
+  to Start/Stop, and the tooltip to
+  `Colima Manager — <profile>: Running|Stopped`. Errors disable the toggle, use
+  different labels for a missing CLI vs. another unavailable state, and set the
+  tooltip to `Colima Manager — <profile>: Unavailable`.
 - Tray and window actions both call the same guarded start/stop helpers with
   the selected profile. A window action success emits `colima-status-changed`
   and refreshes tray labels. A tray action success emits the same event, which
@@ -401,6 +475,22 @@ Colima version/error, optional default-profile summary, and selected profile.
 - Selecting a profile updates the tray immediately. The selected profile
   survives restarts via the `selected-profile` file.
 
+### Notifications
+
+After the CLI result of a guarded operation that runs is known (success or
+failure), Rust calls `notify_operation_result_if_hidden`. `notifications.rs`
+decides whether the main window is hidden or minimized and builds the
+notification: if it cannot determine the window state, it does not notify.
+Visible-window operations do not notify. The title is
+`Colima <action> finished` or `Colima <action> failed`; the body names the
+profile and, for a failure, says to open Colima Manager for details. Raw
+stdout/stderr is never included. Notification `show()` errors are ignored. The
+behavior covers every guarded operation that runs, including tray start/stop.
+
+There is no in-app notification toggle, permission command, or JS plugin
+surface; macOS manages notification permission in System Settings → Notifications
+→ Colima Manager.
+
 ## Security and capabilities
 
 - **No shell interpolation.** Colima is invoked via `std::process::Command`
@@ -411,19 +501,28 @@ Colima version/error, optional default-profile summary, and selected profile.
   holding the operation lock. The UI keeps invalid-state actions disabled.
 - **Minimal Tauri capability.** `src-tauri/capabilities/default.json` applies
   only `core:default` to the `main` window. Lifecycle actions reuse the
-  existing Tauri invoke surface and add no new permissions.
+  existing Tauri invoke surface and add no new permissions. Single-instance,
+  autostart, and notification plugins are Rust-owned; no JS plugin packages or
+  plugin capability permissions were added.
 - **Restrictive CSP.** `src-tauri/tauri.conf.json` sets `default-src 'self'`,
   script/style self-only, and `img-src`/`font-src` self plus `data:`.
-- **No network or plugin surface** is used by the frontend beyond Tauri's
-  invoke mechanism.
-- The window title, size (800×600), identifier, bundle targets, icons, and
-  build hooks live in `src-tauri/tauri.conf.json`.
+- **No frontend network or plugin surface.** The frontend calls only registered
+  Tauri commands and events. The Rust host initializes the single-instance,
+  autostart, and notification plugins. macOS notification permission is a
+  macOS privacy setting managed in System Settings, not a Tauri capability.
+- The window title, size (800×600), `visible:false`, identifier, bundle
+  targets, icons, and build hooks live in `src-tauri/tauri.conf.json`.
 
 ## Build configuration
 
 - `src-tauri/tauri.conf.json` runs `pnpm dev` before `tauri dev`, uses
   `http://localhost:1420`, runs `pnpm build` before a production build, and
-  embeds `../dist`.
+  embeds `../dist`. Its main window is `visible:false`; setup decides whether
+  to show it using the first-run/startup-preference rule.
+- Rust dependencies pin Tauri 2.13.1 plus the Rust-only
+  `tauri-plugin-single-instance` 2.5.5, `tauri-plugin-autostart` 2.7.0, and
+  `tauri-plugin-notification` 2.8.1. `@tauri-apps/api` is 2.13.0 and
+  `@tauri-apps/cli` 2.13.1; no JS plugin packages were added.
 - `vite.config.ts` pins port **1420** with `strictPort: true`, ignores
   `src-tauri/**` in the watcher, and uses port 1421 for HMR when
   `TAURI_DEV_HOST` is set.
@@ -444,14 +543,22 @@ changing it:
 - Status is fetched on mount, on manual refresh, on focus/visibility, every
   10 seconds while visible, after actions, and on backend events. A failed
   refresh after prior data shows a Stale badge and the last known state.
-- The main window is shown on first launch; later launches start hidden in the
-  tray. The tray has a tooltip and template icon.
+- The main window always shows on first launch; later launches show it only
+  when `open_window_at_launch` is true (default false), otherwise they start
+  hidden in the tray. A second launch or macOS reopen shows and focuses the
+  existing window. The tray uses `tray-template.png`, has a dynamic
+  profile/status tooltip and a **Refresh** item, and closing the window hides
+  it.
 - Start options are prefilled from the profile list, use per-profile remembered
   settings, offer Lean/Balanced/Heavy presets, and show a command preview.
   New profiles use the same form; architecture/runtime are fixed for existing
   profiles and disk growth is validated.
 - `Health and diagnostics` shows executable/path source, version, default
   profile, platform, and app version, with Re-check and Copy diagnostics.
+- `MacosSettingsPanel` is rendered even when Colima is missing or unavailable
+  and loads/saves the macOS settings. Operations that finish while the main
+  window is hidden or minimized notify on both success and failure without raw
+  stderr; notification permission is managed in macOS System Settings.
 - `Activity` shows an action-specific phase, elapsed time, a live log tail, and
   a warned cancel action. A first-run or no-profile state shows a
   create-profile prompt.

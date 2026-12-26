@@ -9,11 +9,18 @@ use std::time::{Duration, Instant};
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
+    tray::{TrayIcon, TrayIconBuilder},
     AppHandle, Emitter, Manager, Wry,
 };
 
+#[cfg(target_os = "macos")]
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_notification::NotificationExt;
+
 mod cli;
+mod notifications;
+mod settings;
 
 use cli::{
     build_colima_command, build_lifecycle_flags, build_start_flags, build_stop_flags,
@@ -21,6 +28,10 @@ use cli::{
     parse_status_json, sanitize_string_arg, validate_delete_confirmation, ColimaDeleteArgs,
     ColimaExecutableInfo, ColimaLifecycleAction, ColimaLifecycleArgs, ColimaProfile,
     ColimaStartArgs, ColimaStatus, ColimaStopArgs,
+};
+use notifications::{operation_notification, should_notify_for_window_state};
+use settings::{
+    should_show_main_window, SettingsStore, FIRST_RUN_MARKER_FILE_NAME, SETTINGS_FILE_NAME,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -101,6 +112,7 @@ impl Drop for OperationGuard {
 struct TrayItems {
     toggle: MenuItem<Wry>,
     status: MenuItem<Wry>,
+    tray: TrayIcon<Wry>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -618,15 +630,25 @@ where
     }
 }
 
+fn tray_tooltip(profile: &str, status: &str) -> String {
+    format!("Colima Manager — {profile}: {status}")
+}
+
 fn apply_tray_status(items: &TrayItems, status: &ColimaStatus, profile: &str) {
     if status.active {
         let _ = items.toggle.set_text("Stop Colima");
         let _ = items.toggle.set_enabled(true);
         let _ = items.status.set_text(format!("Status ({profile})\t\t\t🟢"));
+        let _ = items
+            .tray
+            .set_tooltip(Some(tray_tooltip(profile, "Running")));
     } else {
         let _ = items.toggle.set_text("Start Colima");
         let _ = items.toggle.set_enabled(true);
         let _ = items.status.set_text(format!("Status ({profile})\t\t\t🔴"));
+        let _ = items
+            .tray
+            .set_tooltip(Some(tray_tooltip(profile, "Stopped")));
     }
     let _ = items.status.set_enabled(false);
 }
@@ -644,6 +666,9 @@ fn apply_tray_error(items: &TrayItems, error: &str, profile: &str) {
         if missing { "⚪️" } else { "🟠" }
     ));
     let _ = items.status.set_enabled(false);
+    let _ = items
+        .tray
+        .set_tooltip(Some(tray_tooltip(profile, "Unavailable")));
 }
 
 fn spawn_update_tray_items(app: AppHandle) {
@@ -721,16 +746,32 @@ where
         Ok(result) => result,
         Err(error) => Err(format!("Failed to run colima {action}: {error}")),
     };
+    let success = result.is_ok();
     let _ = app.emit(
         "colima-operation-finished",
         OperationFinishedPayload {
             action,
-            profile,
-            success: result.is_ok(),
+            profile: profile.clone(),
+            success,
         },
     );
+    notify_operation_result_if_hidden(app, action, &profile, success);
 
     result
+}
+
+fn notify_operation_result_if_hidden(app: &AppHandle, action: &str, profile: &str, success: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let visible = window.is_visible().ok();
+    let minimized = window.is_minimized().ok();
+    if !should_notify_for_window_state(visible, minimized) {
+        return;
+    }
+
+    let (title, body) = operation_notification(action, profile, success);
+    let _ = app.notification().builder().title(title).body(body).show();
 }
 
 fn notify_operation_success(app: &AppHandle, result: &Result<(), String>) {
@@ -927,6 +968,49 @@ async fn colima_delete(
     result
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct MacosSettings {
+    launch_at_login: bool,
+    open_window_at_launch: bool,
+}
+
+#[tauri::command]
+fn get_macos_settings(app: AppHandle) -> Result<MacosSettings, String> {
+    let launch_at_login = app
+        .autolaunch()
+        .is_enabled()
+        .map_err(|error| format!("Could not read the launch-at-login setting: {error}"))?;
+
+    Ok(MacosSettings {
+        launch_at_login,
+        open_window_at_launch: app.state::<SettingsStore>().current().open_window_at_launch,
+    })
+}
+
+#[tauri::command]
+fn set_launch_at_login(enabled: bool, app: AppHandle) -> Result<bool, String> {
+    let autostart = app.autolaunch();
+    let result = if enabled {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    };
+    result.map_err(|error| {
+        let verb = if enabled { "enable" } else { "disable" };
+        format!("Could not {verb} launch at login: {error}")
+    })?;
+
+    autostart
+        .is_enabled()
+        .map_err(|error| format!("Could not read the launch-at-login setting: {error}"))
+}
+
+#[tauri::command]
+fn set_open_window_at_launch(enabled: bool, app: AppHandle) -> Result<bool, String> {
+    app.state::<SettingsStore>()
+        .set_open_window_at_launch(enabled)
+}
+
 const COLIMA_INSTALL_URL: &str = "https://github.com/abiosoft/colima#installation";
 const COLIMA_UPDATE_URL: &str = "https://colima.run/docs/installation/#updating-colima";
 
@@ -951,40 +1035,66 @@ fn open_update_guide() -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // The single-instance plugin must be registered before any other plugin.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main_window(app)
+        }))
+        .plugin({
+            #[cfg(target_os = "macos")]
+            {
+                tauri_plugin_autostart::Builder::new()
+                    .macos_launcher(MacosLauncher::LaunchAgent)
+                    .build()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                tauri_plugin_autostart::Builder::new().build()
+            }
+        })
+        .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             app.manage(OperationState::default());
-            let selected_profile_file = app
-                .path()
-                .app_config_dir()
-                .ok()
+            let config_directory = app.path().app_config_dir().ok();
+            let selected_profile_file = config_directory
+                .as_ref()
                 .map(|directory| directory.join("selected-profile"));
             app.manage(SelectedProfile::load(selected_profile_file));
 
-            let first_run_marker = app
-                .path()
-                .app_config_dir()
-                .ok()
-                .map(|directory| directory.join("first-run-complete"));
+            let settings = SettingsStore::load(
+                config_directory
+                    .as_ref()
+                    .map(|directory| directory.join(SETTINGS_FILE_NAME)),
+            );
+            let startup_settings = settings.current();
+            app.manage(settings);
+
+            let first_run_marker =
+                config_directory.map(|directory| directory.join(FIRST_RUN_MARKER_FILE_NAME));
             let first_run = first_run_marker
                 .as_ref()
                 .is_none_or(|marker| !marker.exists());
 
             if let Some(window) = app.get_webview_window("main") {
-                if first_run {
+                if should_show_main_window(first_run, &startup_settings) {
                     window.show()?;
                     let _ = window.set_focus();
-                    if let Some(marker) = first_run_marker {
-                        if let Some(parent) = marker.parent() {
-                            let _ = std::fs::create_dir_all(parent);
+                    if first_run {
+                        if let Some(marker) = first_run_marker {
+                            if let Some(parent) = marker.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let _ = std::fs::write(marker, b"1");
                         }
-                        let _ = std::fs::write(marker, b"1");
                     }
                 } else {
                     window.hide()?;
                 }
             }
 
+            let selected_profile = app.state::<SelectedProfile>().name();
+
             let open = MenuItem::with_id(app, "open", "Open App", true, None::<&str>)?;
+            let refresh = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
             // Use a tab between label and emoji so the OS places the emoji in a right-aligned column
             let status = MenuItem::with_id(app, "status", "Status\t⚪️", false, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Start Colima", true, None::<&str>)?;
@@ -993,40 +1103,31 @@ pub fn run() {
 
             let menu = Menu::with_items(
                 app,
-                &[&open, &separator, &status, &toggle, &separator, &quit],
+                &[
+                    &open, &refresh, &separator, &status, &toggle, &separator, &quit,
+                ],
             )?;
-
-            let icon = app
-                .default_window_icon()
-                .cloned()
-                .ok_or_else(|| "Failed to get app default icon".to_string())?;
-
-            app.manage(TrayItems {
-                toggle: toggle.clone(),
-                status: status.clone(),
-            });
 
             let tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .icon(icon)
-                .icon_as_template(true)
-                .tooltip("Colima Manager")
+                .icon_templated(tauri::include_image!("icons/tray-template.png"))
+                .tooltip(tray_tooltip(&selected_profile, "Checking…"))
                 .on_menu_event(move |app, event| {
                     match event.id.as_ref() {
                         "open" => show_main_window(app),
 
+                        "refresh" => {
+                            spawn_update_tray_items(app.clone());
+                            let _ = app.emit("colima-status-changed", ());
+                        }
+
                         "toggle" => {
+                            let items = app.state::<TrayItems>().inner().clone();
                             // Disable the item and show a transient label while working
-                            let _ = toggle.set_enabled(false);
-                            let toggle_for_task = toggle.clone();
-                            let status_for_task = status.clone();
+                            let _ = items.toggle.set_enabled(false);
                             let app_handle = app.clone();
 
                             tauri::async_runtime::spawn(async move {
-                                let items = TrayItems {
-                                    toggle: toggle_for_task,
-                                    status: status_for_task,
-                                };
                                 let state = app_handle.state::<OperationState>().inner().clone();
                                 let selected = app_handle.state::<SelectedProfile>().inner().name();
 
@@ -1094,7 +1195,11 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            app.manage(tray);
+            app.manage(TrayItems {
+                toggle,
+                status,
+                tray,
+            });
 
             // Initialize the toggle and status label/state on startup
             spawn_update_tray_items(app.handle().clone());
@@ -1120,11 +1225,23 @@ pub fn run() {
             colima_prune,
             colima_delete,
             open_install_guide,
-            open_update_guide
+            open_update_guide,
+            get_macos_settings,
+            set_launch_at_login,
+            set_open_window_at_launch
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, _event| {});
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main_window(app_handle);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (app_handle, event);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1669,5 +1786,37 @@ mod tests {
         let next_guard = state.begin().unwrap();
         assert!(!state.cancellation_flag().load(Ordering::Acquire));
         drop(next_guard);
+    }
+
+    #[test]
+    fn tray_tooltip_includes_profile_and_status() {
+        assert_eq!(
+            tray_tooltip("default", "Running"),
+            "Colima Manager — default: Running"
+        );
+        assert_eq!(
+            tray_tooltip("dev", "Stopped"),
+            "Colima Manager — dev: Stopped"
+        );
+        assert_eq!(
+            tray_tooltip("dev", "Unavailable"),
+            "Colima Manager — dev: Unavailable"
+        );
+    }
+
+    #[test]
+    fn macos_settings_serialize_with_snake_case_fields() {
+        let settings = MacosSettings {
+            launch_at_login: true,
+            open_window_at_launch: false,
+        };
+
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            serde_json::json!({
+                "launch_at_login": true,
+                "open_window_at_launch": false
+            })
+        );
     }
 }

@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-26, based on `main` @ `5a49c3a`.
+**Snapshot:** 2026-12-26, based on `main` @ `865598d`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -29,9 +29,11 @@ pnpm install
 pnpm tauri dev
 ```
 
-The first Rust build takes a while. The app starts **hidden in the menu bar**
-with no Dock icon: look for the tray icon and use **Open App** to show its
-window. Closing the window hides it again.
+The first Rust build takes a while. The first launch always shows the main
+window. Later launches start hidden in the menu bar by default; enable **Open
+window at launch** in the macOS settings panel to show the window on later
+launches. Use **Open App** from the tray to show it, and closing the window
+hides it again. The app has no Dock icon.
 
 `pnpm tauri dev` runs the complete desktop app (it starts the Vite dev server
 through `beforeDevCommand`). `pnpm dev` starts only the browser frontend; Tauri
@@ -152,14 +154,18 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
-- The suites contain 29 Rust tests and 53 Vitest tests (39 in
+- The suites contain 39 Rust tests and 58 Vitest tests (44 in
   `src/App.test.tsx`, 14 in `src/lib/colima.test.ts`).
-- Rust unit tests in `src-tauri/src/lib.rs` cover status JSON parsing and
-  formatting (including the optional `kubernetes` flag), profile-list parsing,
-  error classification, start-argument validation, stop/lifecycle flag
-  builders, delete-confirmation validation, operation action names,
-  failure/timeout/cancellation messages, the operation guard, subprocess stream
-  capture, timeout/cancel handling, and shared fixtures. Run them with
+- Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`, and
+  `notifications.rs` cover status JSON parsing and formatting (including the
+  optional `kubernetes` flag), profile-list parsing, error classification,
+  start-argument validation, stop/lifecycle flag builders, delete-confirmation
+  validation, operation action names, failure/timeout/cancellation messages,
+  the operation guard, subprocess stream capture, timeout/cancel handling, and
+  shared fixtures. They also cover tray tooltip formatting, `MacosSettings`
+  snake_case serialization, startup-settings fallback/persistence/unknown-field
+  preservation, the first-run/window-show decision, and notification window
+  gating and copy. Run them with
   `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
 - Frontend tests use Vitest and React Testing Library:
   `src/App.test.tsx` covers profiles, new-profile flow, selected status,
@@ -167,7 +173,8 @@ At this snapshot:
   diagnostics, cancellation, live regions, the activity log, lifecycle
   confirmation dialogs, availability rules, Kubernetes/force-stop warnings,
   typed delete confirmation, busy-disabled action controls, and dialog-scoped
-  Cancel operation;
+  Cancel operation, plus macOS settings loading/retry, saving state, actual
+  returned values, and availability when Colima is missing;
   `src/lib/colima.test.ts` covers helpers, lifecycle argument contracts,
   cancellation warnings, and the type-key contract.
   `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
@@ -185,11 +192,14 @@ table and full baseline above.
 
 ### Manual verification checklist
 
-When changing runtime behaviour, verify in `pnpm tauri dev`:
+When changing runtime behaviour, verify in `pnpm tauri dev`; macOS integration
+items that need a built `.app` are called out at the end of the checklist:
 
 1. A first run (or a cleared `first-run-complete` marker) shows the window and
-   welcome card; later starts are hidden in the menu bar and **Open App**
-   shows/focuses the window.
+   welcome card regardless of the startup preference. With **Open window at
+   launch** off (the default), later launches start hidden in the menu bar and
+   **Open App** shows/focuses the window; with it on, later launches show the
+   window. Confirm the preference persists across restarts.
 2. Status renders correctly for a stopped and a running VM, including missing
    detail values.
 3. Multiple profiles appear with all list fields; switching changes the
@@ -232,6 +242,28 @@ When changing runtime behaviour, verify in `pnpm tauri dev`:
 13. Closing the window hides it; the tray remains available.
 14. Light and dark appearances remain readable; a narrow window does not
     overflow, and reduced-motion preferences disable the animations.
+15. In **macOS settings**, **Launch at login** enables/disables the macOS login
+    item (a `LaunchAgent`) and the switch reflects the value returned by the
+    backend; confirm the login item in System Settings. Exercise saving,
+    inline save errors, and **Retry** after a load error.
+16. From a built `.app`, launch a second instance (or reopen the app while its
+    window is hidden): the existing process shows/focuses the window instead of
+    opening a second window.
+17. With the main window hidden or minimized, a guarded operation posts a
+    notification for both success and failure. The title is
+    `Colima <action> finished` or `failed`; the body names the profile and does
+    not include raw output. A visible-window operation must not notify. Allow
+    notifications in **System Settings → Notifications → Colima Manager**; the
+    app has no notification toggle or permission command.
+18. The tray uses the dedicated template icon and its tooltip reads
+    `Colima Manager — <profile>: Running|Stopped|Unavailable` (initially
+    `Checking…`). **Refresh** refreshes tray status and the window; **Open
+    App**, Start/Stop, and **Quit** keep their existing behavior.
+
+Launch at login, single-instance handoff, and notification delivery need a
+built `.app` (for example `pnpm build:app` or `pnpm tauri build`) and cannot be
+fully verified in unit tests. Do not treat the Vitest/Rust suites as covering
+those macOS integrations.
 
 `colima start`, `colima stop`, `restart`, `update`, `prune`, and `delete`
 change local VM state (delete removes the profile's containers, runtime data,
@@ -254,14 +286,16 @@ action is intended; prefer a disposable profile or ask the user.
 
 ## Troubleshooting
 
-| Symptom                                                 | Check                                                                                                                                    |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| App window is not visible after `pnpm tauri dev`        | Expected after the first launch; use the menu-bar tray → **Open App**. A fresh first run should show the window.                         |
-| `colima` not found when launched from Finder/app bundle | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`. |
-| Vite fails with "Port 1420 is already in use"           | Free the port or stop the other dev server; the port is strict by design.                                                                |
-| `pnpm lint:check` cannot create a `pnpm dlx` cache      | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                             |
-| Frontend says Tauri invoke is unavailable               | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                           |
-| Rust changes do not appear                              | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                     |
+| Symptom                                                 | Check                                                                                                                                                                                                      |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App window is not visible after `pnpm tauri dev`        | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable the setting. A fresh first run always shows the window.               |
+| Launch at login does not take effect                    | Check **macOS settings** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                         |
+| No notification after an operation                      | Notifications only appear when the operation finishes while the window is hidden or minimized. Check **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt or toggle. |
+| `colima` not found when launched from Finder/app bundle | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                   |
+| Vite fails with "Port 1420 is already in use"           | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                  |
+| `pnpm lint:check` cannot create a `pnpm dlx` cache      | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                               |
+| Frontend says Tauri invoke is unavailable               | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                                                                                             |
+| Rust changes do not appear                              | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                                                                                       |
 
 ## Documentation upkeep
 
