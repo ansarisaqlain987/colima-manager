@@ -14,7 +14,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `f9af90d`
+Read the relevant source before editing. The docs describe `main` @ `5a49c3a`
 (2026-12-26). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -28,6 +28,7 @@ use it as source material for tracked documentation.
   state and invokes the profile, diagnostics, operation, and guide commands:
   `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
   `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
+  `colima_restart`, `colima_update`, `colima_prune`, `colima_delete`,
   `open_install_guide`, and `open_update_guide`.
 - Rust in `src-tauri/src/lib.rs` builds the tray, runs the installed `colima`
   CLI via the shared operation runner, and streams output to the UI. Pure
@@ -42,12 +43,21 @@ use it as source material for tracked documentation.
   a new-profile flow, prefilled start options with presets, a command preview,
   a stale/updating status treatment, a health/diagnostics panel, and a
   phase/elapsed/cancel-capable activity drawer.
-- Start/stop paths share an `OperationState` guard and emit
+- Stop and lifecycle actions open confirmation dialogs: Stop warns about
+  running containers and Kubernetes and offers a warned force-stop checkbox;
+  Restart and Update are available only while running, Prune whenever status is
+  known, and Delete only while stopped after typing the exact profile name.
+  Delete is re-validated in Rust before it runs. Prune clears the shared
+  Colima cache used by all profiles (no Lima assets); Delete runs with `--data`
+  to remove container runtime data. Dialogs are accessible; while an operation
+  is in flight the dialog stays open and exposes a Cancel operation control
+  (disabled/cancelling after the request) wired to the shared cancel state.
+- All operation paths share the `OperationState` guard and emit
   `colima-status-changed` / `colima-error` plus operation started/finished
   events to keep the tray and window in sync. They stream
   `colima-operation-output` lines into an activity log; failures include exit
   status and both streams, operations time out after 30 minutes, and a cancel
-  flag stops the child with an incomplete-VM warning. The window polls while
+  flag stops the child with an action-specific warning. The window polls while
   visible and on focus.
 
 Full flow: [`docs/architecture.md`](docs/architecture.md).
@@ -56,7 +66,7 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
 
 - `src/main.tsx` — React entry; `src/App.tsx` — UI; `src/App.css` — styling.
 - `src/components/` — `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`,
-  `ActivityPanel`.
+  `ActivityPanel`, `LifecycleActions`, `LifecycleDialog`.
 - `src/hooks/useColima.ts` — status/action state, invokes, events, polling;
   `src/lib/colima.ts` — shared types and pure start/diagnostics helpers.
 - `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
@@ -83,7 +93,12 @@ Rules for new code:
 - Keep the Rust `ColimaStatus` struct, the TypeScript `ColimaStatus` interface
   in `src/lib/colima.ts`, and `src/fixtures/colima-status.json` in sync. Their
   JSON fields are snake_case: `active`, `container_runtime`, `cpu`, `memory`,
-  `disk`.
+  `disk`, `kubernetes`.
+- Keep lifecycle safety layered: destructive actions need explicit
+  confirmation, Delete requires the exact profile name (re-validated in Rust
+  with a stopped-state re-check), and lifecycle controls stay disabled in
+  invalid states. Route every operation through the shared guarded runner, the
+  same activity log, cancellation, and timeout.
 - Keep pure `colima` parsing and argument logic in `src-tauri/src/cli.rs`;
   keep Tauri command registration and orchestration in `lib.rs`.
 - Use the shared `SelectedProfile` state for window and tray actions; never
@@ -186,8 +201,12 @@ The full command reference and post-change matrix are in
 - **Never commit `audit/`**, paste its contents into public docs/commits/PRs, or
   reference private review findings from tracked files.
 - **Do not run state-changing Colima commands casually.** `colima start`,
-  `stop`, `delete`, `prune`, and `update` affect the user's real VM and can
-  take minutes. Run them only when the task requires it.
+  `stop`, `restart`, `delete`, `prune`, and `update` affect the user's real VM
+  and can take minutes. Run them only when the task requires it.
+- **Do not weaken lifecycle safety.** Destructive actions need explicit
+  confirmation, Delete needs a typed profile name plus backend re-validation,
+  invalid lifecycle states stay disabled, and every operation uses the shared
+  operation lock and activity log.
 - **Do not commit generated or ignored output:** `dist/`, `src-tauri/target/`,
   `src-tauri/gen/`, `node_modules/`, or `audit/`.
 - **Stay scoped.** Do not reformat or rename unrelated files. Do not bypass a

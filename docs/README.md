@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-26, based on `main` @ `f9af90d`.
+**Documentation snapshot:** 2026-12-26, based on `main` @ `5a49c3a`.
 
 ## Read in this order
 
@@ -36,6 +36,7 @@ belongs, and what to run after making a change.
 - The frontend invokes profile, diagnostics, operation, and guide commands:
   `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
   `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
+  `colima_restart`, `colima_update`, `colima_prune`, `colima_delete`,
   `open_install_guide`, and `open_update_guide`. The backend runs the user's
   `colima` CLI and returns typed status/profile data or error detail strings.
 - It is an accessory app (`LSUIElement`): it has no Dock icon and lives in the
@@ -43,10 +44,15 @@ belongs, and what to run after making a change.
   and the tray menu's **Open App** item shows the window again. Closing the
   window hides it.
 - It manages multiple Colima profiles: a selected profile drives status,
-  start/stop, and tray actions and survives restart. The UI includes a
-  new-profile flow, prefilled start options and presets, live refresh with a
+  start/stop, lifecycle, and tray actions and survives restart. The UI includes
+  a new-profile flow, prefilled start options and presets, live refresh with a
   stale state, an activity drawer with cancellation, and a health/diagnostics
-  panel.
+  panel. A **Lifecycle actions** card offers confirmed restart, runtime update,
+  cache prune, and profile delete operations; stopped/running requirements are
+  enforced in the UI, Delete requires typing the profile name, and Stop and
+  Restart surface Kubernetes warnings. Prune clears the shared cache used by
+  all profiles, Delete removes container runtime data too, and Stop offers a
+  warned force-stop option.
 - Rust and Vitest tests, including a shared Rust↔TypeScript status fixture,
   run through `pnpm verify`. See [development.md](development.md#testing).
 

@@ -16,9 +16,11 @@ use tauri::{
 mod cli;
 
 use cli::{
-    build_colima_command, build_start_flags, inspect_colima_path, is_colima_missing_error,
-    is_not_running_message, parse_profile_list_json, parse_status_json, sanitize_string_arg,
-    ColimaExecutableInfo, ColimaProfile, ColimaStartArgs, ColimaStatus, ColimaStopArgs,
+    build_colima_command, build_lifecycle_flags, build_start_flags, build_stop_flags,
+    inspect_colima_path, is_colima_missing_error, is_not_running_message, parse_profile_list_json,
+    parse_status_json, sanitize_string_arg, validate_delete_confirmation, ColimaDeleteArgs,
+    ColimaExecutableInfo, ColimaLifecycleAction, ColimaLifecycleArgs, ColimaProfile,
+    ColimaStartArgs, ColimaStatus, ColimaStopArgs,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -686,41 +688,43 @@ fn report_tray_error(app: &AppHandle, error: &str) {
     let _ = app.emit("colima-error", error.to_string());
 }
 
-async fn start_colima_operation(
-    args: Option<ColimaStartArgs>,
+async fn run_guarded_operation<F, Fut>(
+    action: &'static str,
+    profile: String,
     state: &OperationState,
     app: &AppHandle,
-) -> Result<(), String> {
-    let options = args.unwrap_or_default();
-    let profile =
-        sanitize_string_arg(options.profile.clone()).unwrap_or_else(|| "default".to_string());
-    let flags = build_start_flags(options)?;
-    let mut cmd = build_colima_command()?;
+    prepare: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Command, String>> + Send,
+{
+    // Hold the global operation lock while running preconditions so state a
+    // precondition checked cannot change through another backend operation.
     let _guard = state.begin()?;
+    let cancel_requested = state.cancellation_flag();
+    let cmd = prepare().await?;
     let _ = app.emit(
         "colima-operation-started",
         OperationStartedPayload {
-            action: "start",
+            action,
             profile: profile.clone(),
         },
     );
 
-    cmd.args(flags);
-
     let app_for_task = app.clone();
-    let cancel_requested = state.cancellation_flag();
     let result = match tauri::async_runtime::spawn_blocking(move || {
-        run_operation_command(cmd, "start", &app_for_task, cancel_requested)
+        run_operation_command(cmd, action, &app_for_task, cancel_requested)
     })
     .await
     {
         Ok(result) => result,
-        Err(error) => Err(format!("Failed to run colima start: {error}")),
+        Err(error) => Err(format!("Failed to run colima {action}: {error}")),
     };
     let _ = app.emit(
         "colima-operation-finished",
         OperationFinishedPayload {
-            action: "start",
+            action,
             profile,
             success: result.is_ok(),
         },
@@ -729,44 +733,93 @@ async fn start_colima_operation(
     result
 }
 
+fn notify_operation_success(app: &AppHandle, result: &Result<(), String>) {
+    if result.is_ok() {
+        let _ = app.emit("colima-status-changed", ());
+        spawn_update_tray_items(app.clone());
+    }
+}
+
+async fn start_colima_operation(
+    args: Option<ColimaStartArgs>,
+    state: &OperationState,
+    app: &AppHandle,
+) -> Result<(), String> {
+    let options = args.unwrap_or_default();
+    let profile =
+        sanitize_string_arg(options.profile.clone()).unwrap_or_else(|| "default".to_string());
+    run_guarded_operation("start", profile, state, app, move || async move {
+        let flags = build_start_flags(options)?;
+        let mut cmd = build_colima_command()?;
+        cmd.args(flags);
+        Ok(cmd)
+    })
+    .await
+}
+
 async fn stop_colima_operation(
     args: Option<ColimaStopArgs>,
     state: &OperationState,
     app: &AppHandle,
 ) -> Result<(), String> {
     let args = args.unwrap_or_default();
-    let profile = sanitize_string_arg(args.profile).unwrap_or_else(|| "default".to_string());
-    let mut cmd = build_colima_command()?;
-    let _guard = state.begin()?;
-    let _ = app.emit(
-        "colima-operation-started",
-        OperationStartedPayload {
-            action: "stop",
-            profile: profile.clone(),
-        },
-    );
-
-    cmd.arg("--profile").arg(&profile).arg("stop");
-
-    let app_for_task = app.clone();
-    let cancel_requested = state.cancellation_flag();
-    let result = match tauri::async_runtime::spawn_blocking(move || {
-        run_operation_command(cmd, "stop", &app_for_task, cancel_requested)
+    let profile =
+        sanitize_string_arg(args.profile.clone()).unwrap_or_else(|| "default".to_string());
+    run_guarded_operation("stop", profile, state, app, move || async move {
+        let mut cmd = build_colima_command()?;
+        cmd.args(build_stop_flags(&args));
+        Ok(cmd)
     })
     .await
-    {
-        Ok(result) => result,
-        Err(error) => Err(format!("Failed to run colima stop: {error}")),
-    };
-    let _ = app.emit(
-        "colima-operation-finished",
-        OperationFinishedPayload {
-            action: "stop",
-            profile,
-            success: result.is_ok(),
-        },
-    );
+}
 
+async fn lifecycle_colima_operation(
+    action: ColimaLifecycleAction,
+    args: Option<ColimaLifecycleArgs>,
+    state: &OperationState,
+    selected: &SelectedProfile,
+    app: &AppHandle,
+) -> Result<(), String> {
+    let args = args.unwrap_or_default();
+    let profile = sanitize_string_arg(args.profile).unwrap_or_else(|| selected.name());
+    let flags_profile = profile.clone();
+    let result = run_guarded_operation(action.action(), profile, state, app, move || async move {
+        let mut cmd = build_colima_command()?;
+        cmd.args(build_lifecycle_flags(action, &flags_profile));
+        Ok(cmd)
+    })
+    .await;
+    result
+}
+
+async fn delete_colima_operation(
+    profile: String,
+    state: &OperationState,
+    app: &AppHandle,
+) -> Result<(), String> {
+    let status_profile = profile.clone();
+    let result = run_guarded_operation("delete", profile, state, app, move || async move {
+        let status = get_colima_status_for(status_profile.clone())
+            .await
+            .map_err(|error| {
+                format!(
+                    "Could not verify that profile \"{status_profile}\" is stopped before deleting: {error}"
+                )
+            })?;
+        if status.active {
+            return Err(format!(
+                "Profile \"{status_profile}\" is active. Stop it before deleting."
+            ));
+        }
+
+        let mut cmd = build_colima_command()?;
+        cmd.args(build_lifecycle_flags(
+            ColimaLifecycleAction::Delete,
+            &status_profile,
+        ));
+        Ok(cmd)
+    })
+    .await;
     result
 }
 
@@ -782,12 +835,7 @@ async fn colima_start(
         args.profile = Some(selected.name());
     }
     let result = start_colima_operation(Some(args), state.inner(), &app).await;
-
-    if result.is_ok() {
-        let _ = app.emit("colima-status-changed", ());
-        spawn_update_tray_items(app.clone());
-    }
-
+    notify_operation_success(&app, &result);
     result
 }
 
@@ -803,12 +851,79 @@ async fn colima_stop(
         args.profile = Some(selected.name());
     }
     let result = stop_colima_operation(Some(args), state.inner(), &app).await;
+    notify_operation_success(&app, &result);
+    result
+}
 
-    if result.is_ok() {
-        let _ = app.emit("colima-status-changed", ());
-        spawn_update_tray_items(app.clone());
-    }
+#[tauri::command]
+async fn colima_restart(
+    args: Option<ColimaLifecycleArgs>,
+    state: tauri::State<'_, OperationState>,
+    selected: tauri::State<'_, SelectedProfile>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let result = lifecycle_colima_operation(
+        ColimaLifecycleAction::Restart,
+        args,
+        state.inner(),
+        selected.inner(),
+        &app,
+    )
+    .await;
+    notify_operation_success(&app, &result);
+    result
+}
 
+#[tauri::command]
+async fn colima_update(
+    args: Option<ColimaLifecycleArgs>,
+    state: tauri::State<'_, OperationState>,
+    selected: tauri::State<'_, SelectedProfile>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let result = lifecycle_colima_operation(
+        ColimaLifecycleAction::Update,
+        args,
+        state.inner(),
+        selected.inner(),
+        &app,
+    )
+    .await;
+    notify_operation_success(&app, &result);
+    result
+}
+
+#[tauri::command]
+async fn colima_prune(
+    args: Option<ColimaLifecycleArgs>,
+    state: tauri::State<'_, OperationState>,
+    selected: tauri::State<'_, SelectedProfile>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let result = lifecycle_colima_operation(
+        ColimaLifecycleAction::Prune,
+        args,
+        state.inner(),
+        selected.inner(),
+        &app,
+    )
+    .await;
+    notify_operation_success(&app, &result);
+    result
+}
+
+#[tauri::command]
+async fn colima_delete(
+    args: Option<ColimaDeleteArgs>,
+    state: tauri::State<'_, OperationState>,
+    selected: tauri::State<'_, SelectedProfile>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let args = args.unwrap_or_default();
+    let profile = sanitize_string_arg(args.profile).unwrap_or_else(|| selected.name());
+    validate_delete_confirmation(&profile, args.confirm_name.as_deref())?;
+    let result = delete_colima_operation(profile, state.inner(), &app).await;
+    notify_operation_success(&app, &result);
     result
 }
 
@@ -927,6 +1042,7 @@ pub fn run() {
                                             stop_colima_operation(
                                                 Some(ColimaStopArgs {
                                                     profile: Some(selected.clone()),
+                                                    ..Default::default()
                                                 }),
                                                 &state,
                                                 &app_handle,
@@ -999,6 +1115,10 @@ pub fn run() {
             get_diagnostics,
             colima_start,
             colima_stop,
+            colima_restart,
+            colima_update,
+            colima_prune,
+            colima_delete,
             open_install_guide,
             open_update_guide
         ])
@@ -1034,6 +1154,7 @@ mod tests {
         assert_eq!(status.cpu, Some(4));
         assert_eq!(status.memory.as_deref(), Some("8 GB"));
         assert_eq!(status.disk.as_deref(), Some("100 GB"));
+        assert_eq!(status.kubernetes, Some(false));
     }
 
     #[test]
@@ -1046,6 +1167,18 @@ mod tests {
         assert_eq!(status.cpu, None);
         assert_eq!(status.memory, None);
         assert_eq!(status.disk, None);
+        assert_eq!(status.kubernetes, None);
+    }
+
+    #[test]
+    fn parses_kubernetes_status_flag() {
+        let enabled = parse_status_json(r#"{"kubernetes": true}"#)
+            .expect("kubernetes status flag should parse");
+        assert_eq!(enabled.kubernetes, Some(true));
+
+        let disabled = parse_status_json(r#"{"kubernetes": false}"#)
+            .expect("kubernetes status flag should parse");
+        assert_eq!(disabled.kubernetes, Some(false));
     }
 
     #[test]
@@ -1179,6 +1312,104 @@ mod tests {
             "Colima is not installed. Please install colima first."
         ));
         assert!(!is_colima_missing_error("permission denied"));
+    }
+
+    #[test]
+    fn stop_flags_include_force_only_when_requested() {
+        let default_stop = ColimaStopArgs {
+            profile: Some("  dev  ".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_stop_flags(&default_stop),
+            vec!["--profile", "dev", "stop"]
+        );
+
+        let force_stop = ColimaStopArgs {
+            profile: Some("dev".to_string()),
+            force: Some(true),
+        };
+        assert_eq!(
+            build_stop_flags(&force_stop),
+            vec!["--profile", "dev", "stop", "--force"]
+        );
+
+        let explicitly_without_force = ColimaStopArgs {
+            profile: Some("dev".to_string()),
+            force: Some(false),
+        };
+        assert_eq!(
+            build_stop_flags(&explicitly_without_force),
+            vec!["--profile", "dev", "stop"]
+        );
+        assert_eq!(build_stop_flags(&ColimaStopArgs::default()), vec!["stop"]);
+    }
+
+    #[test]
+    fn lifecycle_flags_match_colima_arguments() {
+        assert_eq!(
+            build_lifecycle_flags(ColimaLifecycleAction::Restart, "dev"),
+            vec!["--profile", "dev", "restart"]
+        );
+        assert_eq!(
+            build_lifecycle_flags(ColimaLifecycleAction::Update, "dev"),
+            vec!["--profile", "dev", "update"]
+        );
+        assert_eq!(
+            build_lifecycle_flags(ColimaLifecycleAction::Prune, "dev"),
+            vec!["--profile", "dev", "prune", "--force"]
+        );
+        assert_eq!(
+            build_lifecycle_flags(ColimaLifecycleAction::Delete, "dev"),
+            vec!["--profile", "dev", "delete", "--force", "--data"]
+        );
+    }
+
+    #[test]
+    fn lifecycle_action_names_match_operation_payloads() {
+        assert_eq!(ColimaLifecycleAction::Restart.action(), "restart");
+        assert_eq!(ColimaLifecycleAction::Update.action(), "update");
+        assert_eq!(ColimaLifecycleAction::Prune.action(), "prune");
+        assert_eq!(ColimaLifecycleAction::Delete.action(), "delete");
+    }
+
+    #[test]
+    fn delete_confirmation_must_match_the_resolved_profile_name() {
+        assert!(validate_delete_confirmation("dev", Some("dev")).is_ok());
+        assert!(validate_delete_confirmation("dev", Some("  dev  ")).is_ok());
+        assert!(validate_delete_confirmation("dev", Some("ops")).is_err());
+        assert!(validate_delete_confirmation("dev", Some("Dev")).is_err());
+        assert!(validate_delete_confirmation("dev", Some("")).is_err());
+        assert!(validate_delete_confirmation("dev", None).is_err());
+
+        let error = validate_delete_confirmation("dev", Some("ops")).unwrap_err();
+        assert!(error.contains("\"dev\""));
+        assert!(error.contains("confirmation"));
+    }
+
+    #[test]
+    fn lifecycle_and_delete_args_default_to_none_and_use_snake_case() {
+        let lifecycle: ColimaLifecycleArgs =
+            serde_json::from_str("{}").expect("missing fields should use serde defaults");
+        assert!(lifecycle.profile.is_none());
+
+        let delete: ColimaDeleteArgs =
+            serde_json::from_str("{}").expect("missing fields should use serde defaults");
+        assert!(delete.profile.is_none());
+        assert!(delete.confirm_name.is_none());
+
+        let delete: ColimaDeleteArgs =
+            serde_json::from_str(r#"{"profile":" dev ","confirm_name":"dev"}"#)
+                .expect("snake_case fields should deserialize");
+        assert_eq!(delete.profile.as_deref(), Some(" dev "));
+        assert_eq!(delete.confirm_name.as_deref(), Some("dev"));
+
+        let stop: ColimaStopArgs =
+            serde_json::from_str("{}").expect("missing force should default to none");
+        assert!(stop.force.is_none());
+        let stop: ColimaStopArgs = serde_json::from_str(r#"{"profile":"dev","force":true}"#)
+            .expect("force should deserialize");
+        assert_eq!(stop.force, Some(true));
     }
 
     #[test]
@@ -1334,6 +1565,7 @@ mod tests {
             cpu: Some(4),
             memory: Some("8 GB".to_string()),
             disk: Some("100 GB".to_string()),
+            kubernetes: Some(false),
         };
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../src/fixtures/colima-status.json"))

@@ -3,6 +3,7 @@ import statusFixture from '../fixtures/colima-status.json';
 import {
   EMPTY_START_OPTIONS,
   PROFILE_PRESETS,
+  cancellationWarning,
   formatDiagnostics,
   formatStartCommandPreview,
   isColimaMissingError,
@@ -12,9 +13,12 @@ import {
   sanitizeDiagnosticText,
   startOptionsFromProfile,
   validateProfileName,
+  type ColimaDeleteArgs,
   type ColimaDiagnostics,
+  type ColimaLifecycleArgs,
   type ColimaProfile,
   type ColimaStatus,
+  type ColimaStopArgs,
   type StartOptions,
 } from './colima';
 
@@ -27,7 +31,20 @@ describe('shared status contract', () => {
     expectTypeOf<keyof ColimaStatus>().toEqualTypeOf<keyof typeof statusFixture>();
 
     const status: ColimaStatus = statusFixture;
-    expect(Object.keys(status).sort()).toEqual(['active', 'container_runtime', 'cpu', 'disk', 'memory']);
+    expect(Object.keys(status).sort()).toEqual(['active', 'container_runtime', 'cpu', 'disk', 'kubernetes', 'memory']);
+    expect(status.kubernetes).toBe(false);
+  });
+});
+
+describe('lifecycle argument contract', () => {
+  it('supports stop force, lifecycle profile, and delete confirmation args', () => {
+    const stop: ColimaStopArgs = { profile: 'dev', force: true };
+    const lifecycle: ColimaLifecycleArgs = { profile: 'dev' };
+    const deletion: ColimaDeleteArgs = { profile: 'dev', confirm_name: 'dev' };
+
+    expect(stop.force).toBe(true);
+    expect(lifecycle.profile).toBe('dev');
+    expect(deletion.confirm_name).toBe('dev');
   });
 });
 
@@ -138,6 +155,19 @@ describe('operation and diagnostics helpers', () => {
     expect(operationPhase('start', ['Provisioning runtime'])).toBe('Provisioning runtime');
     expect(operationPhase('start', ['Downloading image'])).toBe('Preparing VM image');
     expect(operationPhase('stop', ['Stopping VM'])).toBe('Stopping VM');
+    expect(operationPhase('restart', [])).toBe('Restarting VM');
+    expect(operationPhase('update', [])).toBe('Updating runtime');
+    expect(operationPhase('prune', [])).toBe('Pruning caches');
+    expect(operationPhase('delete', [])).toBe('Deleting profile');
+  });
+
+  it('warns about cancellation for every operation', () => {
+    expect(cancellationWarning('start')).toContain('incomplete VM');
+    expect(cancellationWarning('stop')).toContain('uncertain state');
+    expect(cancellationWarning('restart')).toContain('restart');
+    expect(cancellationWarning('update')).toContain('partially updated');
+    expect(cancellationWarning('prune')).toContain('shared Colima cache');
+    expect(cancellationWarning('delete')).toContain('partially deleted');
   });
 
   it('redacts obvious secrets from copied diagnostics', () => {

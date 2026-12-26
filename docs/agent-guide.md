@@ -12,8 +12,8 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `f9af90d` (2026-12-26). Trust the code if
-it differs, then fix the docs in the same change.
+The docs describe the code based on `main` @ `5a49c3a` (2026-12-26). Trust the
+code if it differs, then fix the docs in the same change.
 
 ## Mental model
 
@@ -22,22 +22,34 @@ it differs, then fix the docs in the same change.
   state; shared types and pure helpers live in `src/lib/colima.ts`.
 - Tauri 2 + Rust host in `src-tauri/src/lib.rs` (pure CLI helpers in
   `src-tauri/src/cli.rs`); `main.rs` is only bootstrap.
-- Nine registered commands: `get_colima_status`, `list_colima_profiles`,
+- Thirteen registered commands: `get_colima_status`, `list_colima_profiles`,
   `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
-  `colima_start`, `colima_stop`, `open_install_guide`, and
+  `colima_start`, `colima_stop`, `colima_restart`, `colima_update`,
+  `colima_prune`, `colima_delete`, `open_install_guide`, and
   `open_update_guide`.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem itself.
 - The selected profile is shared by window/tray and persisted in the app config
   directory. Profile cards come from `colima list --json` (NDJSON or array).
-- Start/stop output is streamed as `colima-operation-output` events into the
+- All operation output is streamed as `colima-operation-output` events into the
   window's Activity log; started/finished events carry action and profile.
   Failures include exit status and both streams; a 30-minute timeout kills a
-  stuck operation and cancellation sets a flag the runner checks.
+  stuck operation and cancellation sets a flag the runner checks. The phase and
+  cancellation warning are action-specific.
+- Stop and lifecycle actions (`restart`, `update`, `prune`, `delete`) open
+  accessible confirmation dialogs. Restart/Update require a running profile,
+  Prune works whether the profile is running or stopped, and Delete requires a
+  stopped profile and typing the exact profile name. Delete's confirmation name
+  and stopped state are re-validated in Rust. Prune clears the shared Colima
+  cache used by all profiles and does not prune Lima assets; Delete runs with
+  `--force --data`, which removes container runtime data too. While an
+  operation runs the dialog stays open with a Cancel operation control wired
+  to the same `cancelOperation` state as the Activity panel. All operation
+  paths share the operation lock and Activity log.
 - The app is a macOS menu-bar accessory app: first launch shows the window;
   later launches start hidden and use the tray menu. Window close hides.
 - Both frontend and backend rely on a shared shape:
-  `active`, `container_runtime`, `cpu`, `memory`, `disk`.
+  `active`, `container_runtime`, `cpu`, `memory`, `disk`, `kubernetes`.
 - Profile-list JSON is normalized to `ColimaProfile`; its captured fixture is
   `src/fixtures/colima-list.json`. Health data is `ColimaDiagnostics`.
 
@@ -64,9 +76,14 @@ it differs, then fix the docs in the same change.
 - **First launch differs from normal launch.** The first run shows the window
   and writes a `first-run-complete` marker; later runs start hidden. If you test
   via `pnpm tauri dev`, use the tray menu's **Open App** after that.
-- **Operations are serialized.** Start/stop paths and the tray toggle must go
-  through the shared `OperationState` guard so overlapping operations get
-  rejected cleanly.
+- **Operations are serialized.** Start, stop, restart, update, prune, delete,
+  and the tray toggle must go through the shared `OperationState` guard so
+  overlapping operations get rejected cleanly.
+- **Lifecycle safety is layered.** Destructive actions need explicit
+  confirmation. Delete requires the exact profile name, with the name and
+  stopped state re-validated in Rust under the operation lock. Restart/Update
+  stay disabled unless running and Delete stays disabled while running. Every
+  action uses the shared activity log, cancellation, and timeout.
 - **Selected profile is one source of truth.** Persist and update it through
   `SelectedProfile`; window, tray status, and tray start/stop must use it.
 - **Diagnostics are best-effort.** `get_diagnostics` must return partial
@@ -90,13 +107,32 @@ it differs, then fix the docs in the same change.
 1. Check the installed CLI's help first (for example `colima start --help`).
    Flags differ across versions; do not assume.
 2. Update the pure argument builder in `src-tauri/src/cli.rs`
-   (`build_start_flags`) and the shared runner in `lib.rs`
-   (`start_colima_operation` / `stop_colima_operation`) using separate
-   `.arg(...)` calls.
+   (`build_start_flags`, `build_stop_flags`, or `build_lifecycle_flags`) and
+   the command orchestration in `lib.rs` (`run_guarded_operation` plus the
+   relevant `*_colima_operation` helper) using separate `.arg(...)` calls.
 3. Validate option values in the pure builder; the UI must pass only supported
    choices and the backend rejects invalid bounds/values.
 4. Add or update focused Rust unit tests for the argument builder/parser.
 5. Run the Rust checks and [development.md](development.md#after-changing-code).
+
+### Add or change a lifecycle action
+
+1. Extend `Operation`/`OperationArgsMap` in `src/lib/colima.ts` and
+   `OPERATION_COMMANDS` in `src/hooks/useColima.ts`.
+2. Add pure flags/validation in `src-tauri/src/cli.rs`, the guarded command in
+   `src-tauri/src/lib.rs` (default the profile to `SelectedProfile`), and
+   register it in `tauri::generate_handler![]`.
+3. Add the button and availability hint in `LifecycleActions.tsx` and the
+   confirmation copy/blocked-state rules in `LifecycleDialog.tsx`. Keep
+   invalid states disabled, require explicit confirmation (typed profile name
+   for Delete), and keep the dialog open while an operation is in flight with
+   its action controls disabled and its Cancel operation control wired to the
+   shared `cancelOperation` state.
+4. Use the existing activity log/cancel/timeout flow; add the action's phase
+   and cancellation warning to `operationPhase`/`cancellationWarning`.
+5. Add Rust argument/validation tests and Vitest dialog/guard tests.
+6. Update [architecture.md](architecture.md),
+   [project-structure.md](project-structure.md), and this guide as needed.
 
 ### Change the status model
 
@@ -120,7 +156,12 @@ it differs, then fix the docs in the same change.
 3. Keep both light and dark CSS working (`prefers-color-scheme`); preserve
    live regions, focus-visible outlines, narrow-width rules, and reduced-motion
    handling.
-4. Add or update Vitest coverage in `src/App.test.tsx` / `src/lib/colima.test.ts`,
+4. For confirmation dialogs, preserve `role="dialog"`/`aria-modal`, labelled
+   title and description, focus trap/restoration, Escape close while idle,
+   busy-disabled action controls, and a dialog-scoped Cancel operation control
+   while busy; close the dialog after the action result so failures appear in
+   the existing alert.
+5. Add or update Vitest coverage in `src/App.test.tsx` / `src/lib/colima.test.ts`,
    then run `pnpm lint:check`, `pnpm test`, and `pnpm build`.
 
 ### Change tray or window lifecycle
@@ -166,8 +207,14 @@ it differs, then fix the docs in the same change.
   is present, update `audit/progress.md` as work on its items progresses, but
   keep those notes untracked.
 - **Do not change VM state casually.** `colima start`, `colima stop`,
-  `colima delete`, and similar actions affect the user's real environment and
-  can take minutes. Only run them when the task calls for it.
+  `colima restart`, `colima update`, `colima prune`, `colima delete`, and
+  similar actions affect the user's real environment and can take minutes.
+  Only run them when the task calls for it, preferably against a disposable
+  profile.
+- **Do not weaken lifecycle safety.** Keep explicit confirmation dialogs,
+  the typed profile-name confirmation for Delete, backend re-validation,
+  invalid-state disabling, the shared operation lock, and activity/cancel/
+  timeout behavior. Do not bypass them to simplify a test.
 - **Do not commit generated output:** `dist/`, `src-tauri/target/`,
   `src-tauri/gen/`, `node_modules/`.
 - **Stay scoped.** Do not rename or reformat unrelated files. If a refactor is
@@ -188,6 +235,10 @@ Before handing work back:
       [development.md](development.md#after-changing-code).
 - [ ] Tests were added or updated when logic changed: Rust tests via
       `cargo test`, frontend tests via `pnpm test`; both run in `pnpm verify`.
+- [ ] For lifecycle changes, destructive actions still require confirmation
+      (typed profile name for Delete), are re-validated in Rust, stay disabled
+      in invalid states, and use the shared lock, activity log, cancellation,
+      and timeout.
 - [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules
       or commands changed.
 - [ ] No generated files, secrets, or `audit/` contents are staged/committed.

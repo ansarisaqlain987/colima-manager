@@ -9,6 +9,7 @@ pub struct ColimaStatus {
     pub cpu: Option<usize>,
     pub memory: Option<String>,
     pub disk: Option<String>,
+    pub kubernetes: Option<bool>,
 }
 
 impl ColimaStatus {
@@ -19,6 +20,7 @@ impl ColimaStatus {
             cpu: None,
             memory: None,
             disk: None,
+            kubernetes: None,
         }
     }
 }
@@ -29,6 +31,7 @@ struct ColimaStatusJson {
     cpu: Option<i64>,
     memory: Option<i64>,
     disk: Option<i64>,
+    kubernetes: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -174,6 +177,7 @@ pub(crate) fn parse_status_json(json: &str) -> Result<ColimaStatus, String> {
         cpu,
         memory: size(parsed.memory),
         disk: size(parsed.disk),
+        kubernetes: parsed.kubernetes,
     })
 }
 
@@ -287,10 +291,89 @@ pub(crate) struct ColimaStartArgs {
     pub(crate) mount_type: Option<String>,
 }
 
-#[derive(Default, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize)]
 pub(crate) struct ColimaStopArgs {
     #[serde(default)]
     pub(crate) profile: Option<String>,
+    #[serde(default)]
+    pub(crate) force: Option<bool>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct ColimaLifecycleArgs {
+    #[serde(default)]
+    pub(crate) profile: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct ColimaDeleteArgs {
+    #[serde(default)]
+    pub(crate) profile: Option<String>,
+    #[serde(default)]
+    pub(crate) confirm_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColimaLifecycleAction {
+    Restart,
+    Update,
+    Prune,
+    Delete,
+}
+
+impl ColimaLifecycleAction {
+    pub(crate) const fn action(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Update => "update",
+            Self::Prune => "prune",
+            Self::Delete => "delete",
+        }
+    }
+
+    const fn requires_force(self) -> bool {
+        matches!(self, Self::Prune | Self::Delete)
+    }
+}
+
+pub(crate) fn build_stop_flags(args: &ColimaStopArgs) -> Vec<String> {
+    let mut flags = Vec::new();
+    if let Some(profile) = sanitize_string_arg(args.profile.clone()) {
+        flags.push("--profile".to_string());
+        flags.push(profile);
+    }
+    flags.push("stop".to_string());
+    if args.force.unwrap_or(false) {
+        flags.push("--force".to_string());
+    }
+    flags
+}
+
+pub(crate) fn build_lifecycle_flags(action: ColimaLifecycleAction, profile: &str) -> Vec<String> {
+    let mut flags = vec![
+        "--profile".to_string(),
+        profile.to_string(),
+        action.action().to_string(),
+    ];
+    if action.requires_force() {
+        flags.push("--force".to_string());
+    }
+    if action == ColimaLifecycleAction::Delete {
+        flags.push("--data".to_string());
+    }
+    flags
+}
+
+pub(crate) fn validate_delete_confirmation(
+    profile: &str,
+    confirm_name: Option<&str>,
+) -> Result<(), String> {
+    match confirm_name.map(str::trim) {
+        Some(confirm_name) if confirm_name == profile => Ok(()),
+        _ => Err(format!(
+            "Delete failed: confirmation must exactly match the profile name \"{profile}\"."
+        )),
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

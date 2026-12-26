@@ -4,6 +4,7 @@ export interface ColimaStatus {
   cpu: number | null;
   memory: string | null;
   disk: string | null;
+  kubernetes: boolean | null;
 }
 
 export interface ColimaProfile {
@@ -55,6 +56,16 @@ export interface ColimaStartArgs {
 
 export interface ColimaStopArgs {
   profile?: string;
+  force?: boolean;
+}
+
+export interface ColimaLifecycleArgs {
+  profile?: string;
+}
+
+export interface ColimaDeleteArgs {
+  profile?: string;
+  confirm_name?: string;
 }
 
 export type StatusState =
@@ -62,7 +73,18 @@ export type StatusState =
   | { kind: 'ready'; status: ColimaStatus; stale: boolean; error: string | null }
   | { kind: 'unavailable'; message: string };
 
-export type Operation = 'start' | 'stop';
+export type Operation = 'start' | 'stop' | 'restart' | 'update' | 'prune' | 'delete';
+
+export interface OperationArgsMap {
+  start: ColimaStartArgs;
+  stop: ColimaStopArgs;
+  restart: ColimaLifecycleArgs;
+  update: ColimaLifecycleArgs;
+  prune: ColimaLifecycleArgs;
+  delete: ColimaDeleteArgs;
+}
+
+export type ColimaActionArgs = OperationArgsMap[Operation];
 
 export interface OperationOutputEvent {
   action: Operation;
@@ -232,7 +254,20 @@ export function formatStartCommandPreview(args: ColimaStartArgs): string {
 }
 
 export function operationPhase(action: Operation, log: readonly string[]): string {
-  if (action === 'stop') return 'Stopping VM';
+  switch (action) {
+    case 'stop':
+      return 'Stopping VM';
+    case 'restart':
+      return 'Restarting VM';
+    case 'update':
+      return 'Updating runtime';
+    case 'prune':
+      return 'Pruning caches';
+    case 'delete':
+      return 'Deleting profile';
+    case 'start':
+      break;
+  }
 
   const text = log.join('\n').toLowerCase();
   if (text.includes('kubernetes')) return 'Configuring Kubernetes';
@@ -240,6 +275,23 @@ export function operationPhase(action: Operation, log: readonly string[]): strin
   if (text.includes('download') || text.includes('fetch')) return 'Preparing VM image';
   if (text.includes('starting') || text.includes('boot')) return 'Starting VM';
   return 'Starting VM';
+}
+
+export function cancellationWarning(action: Operation): string {
+  switch (action) {
+    case 'start':
+      return 'Cancelling a start can leave an incomplete VM. You may need to clean it up with colima delete.';
+    case 'stop':
+      return 'Cancelling a stop may leave the VM in an uncertain state.';
+    case 'restart':
+      return 'Cancelling a restart may leave the VM in an uncertain state.';
+    case 'update':
+      return 'Cancelling an update may leave the runtime partially updated.';
+    case 'prune':
+      return 'Cancelling a prune may leave the shared Colima cache partially removed.';
+    case 'delete':
+      return 'Cancelling a delete may leave the profile partially deleted and require manual cleanup.';
+  }
 }
 
 const PATH_SOURCE_LABELS: Record<ColimaPathSource, string> = {
