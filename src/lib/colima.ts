@@ -7,10 +7,50 @@ export interface ColimaStatus {
   kubernetes: boolean | null;
 }
 
-export interface MacosSettings {
+export interface Preferences {
   launch_at_login: boolean;
   open_window_at_launch: boolean;
+  auto_refresh: boolean;
+  refresh_interval_seconds: number;
+  notifications_enabled: boolean;
+  confirm_before_stop: boolean;
+  settings_path: string;
 }
+
+/**
+ * Snapshot returned by `reset_preferences`. The persisted reset has succeeded;
+ * `warning` reports a launch-at-login cleanup/readback problem afterwards.
+ */
+export interface ResetPreferencesResult {
+  preferences: Preferences;
+  warning: string | null;
+}
+
+export type PreferencesPatch = Partial<
+  Pick<
+    Preferences,
+    | 'open_window_at_launch'
+    | 'auto_refresh'
+    | 'refresh_interval_seconds'
+    | 'notifications_enabled'
+    | 'confirm_before_stop'
+  >
+>;
+
+export const DEFAULT_REFRESH_INTERVAL_SECONDS = 10;
+export const MIN_REFRESH_INTERVAL_SECONDS = 5;
+export const MAX_REFRESH_INTERVAL_SECONDS = 300;
+export const REFRESH_INTERVAL_OPTIONS = [5, 10, 30, 60] as const;
+
+export const DEFAULT_PREFERENCES: Preferences = {
+  launch_at_login: false,
+  open_window_at_launch: false,
+  auto_refresh: true,
+  refresh_interval_seconds: DEFAULT_REFRESH_INTERVAL_SECONDS,
+  notifications_enabled: true,
+  confirm_before_stop: true,
+  settings_path: '',
+};
 
 export interface ColimaProfile {
   name: string;
@@ -162,6 +202,44 @@ export const PROFILE_PRESETS = [
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function isRefreshIntervalSeconds(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_REFRESH_INTERVAL_SECONDS &&
+    value <= MAX_REFRESH_INTERVAL_SECONDS
+  );
+}
+
+/**
+ * Fills in safe defaults for a partial/malformed preferences payload. The
+ * backend always returns the full object, but an older backend or a failed
+ * load must never leave the UI with missing or invalid preferences.
+ */
+export function preferencesWithDefaults(value: unknown): Preferences {
+  if (typeof value !== 'object' || value === null) return { ...DEFAULT_PREFERENCES };
+
+  const source = value as Record<string, unknown>;
+  const boolean = (key: keyof Preferences, fallback: boolean): boolean =>
+    typeof source[key] === 'boolean' ? (source[key] as boolean) : fallback;
+
+  return {
+    launch_at_login: boolean('launch_at_login', DEFAULT_PREFERENCES.launch_at_login),
+    open_window_at_launch: boolean('open_window_at_launch', DEFAULT_PREFERENCES.open_window_at_launch),
+    auto_refresh: boolean('auto_refresh', DEFAULT_PREFERENCES.auto_refresh),
+    refresh_interval_seconds: isRefreshIntervalSeconds(source.refresh_interval_seconds)
+      ? source.refresh_interval_seconds
+      : DEFAULT_PREFERENCES.refresh_interval_seconds,
+    notifications_enabled: boolean('notifications_enabled', DEFAULT_PREFERENCES.notifications_enabled),
+    confirm_before_stop: boolean('confirm_before_stop', DEFAULT_PREFERENCES.confirm_before_stop),
+    settings_path: typeof source.settings_path === 'string' ? source.settings_path : DEFAULT_PREFERENCES.settings_path,
+  };
+}
+
+export function refreshIntervalMilliseconds(seconds: unknown): number {
+  return isRefreshIntervalSeconds(seconds) ? seconds * 1000 : DEFAULT_REFRESH_INTERVAL_SECONDS * 1000;
 }
 
 export function isKubernetesPreference(value: unknown): value is KubernetesPreference {

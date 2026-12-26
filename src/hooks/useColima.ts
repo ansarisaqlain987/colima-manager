@@ -10,11 +10,13 @@ import {
   type OperationArgsMap,
   type OperationOutputEvent,
   type StatusState,
+  DEFAULT_REFRESH_INTERVAL_SECONDS,
   errorMessage,
   isColimaMissingError,
+  refreshIntervalMilliseconds,
 } from '../lib/colima';
 
-export const STATUS_REFRESH_INTERVAL_MS = 10_000;
+export const STATUS_REFRESH_INTERVAL_MS = DEFAULT_REFRESH_INTERVAL_SECONDS * 1000;
 const MAX_OPERATION_LOG_LINES = 400;
 const OPERATION_COMMANDS: Record<Operation, string> = {
   start: 'colima_start',
@@ -27,7 +29,20 @@ const OPERATION_COMMANDS: Record<Operation, string> = {
 
 type RunAction = <Action extends Operation>(_action: Action, _args?: OperationArgsMap[Action]) => Promise<boolean>;
 
-export function useColima() {
+interface UseColimaOptions {
+  autoRefresh?: boolean;
+  refreshIntervalSeconds?: number;
+}
+
+export interface SelectProfileResult {
+  ok: boolean;
+  error: string | null;
+}
+
+export function useColima({
+  autoRefresh = true,
+  refreshIntervalSeconds = DEFAULT_REFRESH_INTERVAL_SECONDS,
+}: UseColimaOptions = {}) {
   const [statusState, setStatusState] = useState<StatusState>({ kind: 'loading' });
   const [profiles, setProfiles] = useState<ColimaProfile[]>([]);
   const [selectedProfile, setSelectedProfile] = useState('default');
@@ -128,17 +143,22 @@ export function useColima() {
   }, [refreshDiagnostics]);
 
   const selectProfile = useCallback(
-    async (profile: string) => {
-      if (actionInFlight.current || operation !== null || profile === selectedProfile) return;
+    async (profile: string): Promise<SelectProfileResult> => {
+      if (actionInFlight.current || operation !== null || profile === selectedProfile) {
+        return { ok: false, error: null };
+      }
 
       requestVersion.current += 1;
       try {
         await invoke('set_selected_profile', { profile });
         await refreshStatus();
         void refreshDiagnostics();
+        return { ok: true, error: null };
       } catch (error) {
+        const message = errorMessage(error);
         setRefreshing(false);
-        setActionError(errorMessage(error));
+        setActionError(message);
+        return { ok: false, error: message };
       }
     },
     [operation, selectedProfile, refreshStatus, refreshDiagnostics],
@@ -189,12 +209,12 @@ export function useColima() {
   }, [operation, cancelling]);
 
   useEffect(() => {
-    if (operation !== null) return;
+    if (operation !== null || !autoRefresh) return;
 
     const refreshIfVisible = () => {
       if (document.visibilityState === 'visible') void refreshStatus();
     };
-    const timer = window.setInterval(refreshIfVisible, STATUS_REFRESH_INTERVAL_MS);
+    const timer = window.setInterval(refreshIfVisible, refreshIntervalMilliseconds(refreshIntervalSeconds));
 
     window.addEventListener('focus', refreshIfVisible);
     document.addEventListener('visibilitychange', refreshIfVisible);
@@ -204,7 +224,7 @@ export function useColima() {
       window.removeEventListener('focus', refreshIfVisible);
       document.removeEventListener('visibilitychange', refreshIfVisible);
     };
-  }, [operation, refreshStatus]);
+  }, [operation, refreshStatus, autoRefresh, refreshIntervalSeconds]);
 
   useEffect(() => {
     let disposed = false;

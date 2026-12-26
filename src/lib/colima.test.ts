@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import statusFixture from '../fixtures/colima-status.json';
 import {
+  DEFAULT_PREFERENCES,
   EMPTY_START_OPTIONS,
   PROFILE_PRESETS,
   cancellationWarning,
@@ -13,6 +14,8 @@ import {
   operationPhase,
   parseGibLabel,
   parseStartArgs,
+  preferencesWithDefaults,
+  refreshIntervalMilliseconds,
   runtimeSupportsKubernetes,
   sanitizeDiagnosticText,
   startOptionsFromProfile,
@@ -37,6 +40,61 @@ describe('shared status contract', () => {
     const status: ColimaStatus = statusFixture;
     expect(Object.keys(status).sort()).toEqual(['active', 'container_runtime', 'cpu', 'disk', 'kubernetes', 'memory']);
     expect(status.kubernetes).toBe(false);
+  });
+});
+
+describe('preferences contract', () => {
+  it('exposes the safe defaults from the backend contract', () => {
+    expect(DEFAULT_PREFERENCES).toEqual({
+      launch_at_login: false,
+      open_window_at_launch: false,
+      auto_refresh: true,
+      refresh_interval_seconds: 10,
+      notifications_enabled: true,
+      confirm_before_stop: true,
+      settings_path: '',
+    });
+  });
+
+  it('fills missing fields and rejects malformed or out-of-range values', () => {
+    expect(preferencesWithDefaults(null)).toEqual(DEFAULT_PREFERENCES);
+    expect(preferencesWithDefaults({ auto_refresh: false })).toEqual({
+      ...DEFAULT_PREFERENCES,
+      auto_refresh: false,
+    });
+    expect(
+      preferencesWithDefaults({
+        launch_at_login: true,
+        open_window_at_launch: true,
+        notifications_enabled: false,
+        confirm_before_stop: false,
+        settings_path: '/tmp/settings.json',
+      }),
+    ).toEqual({
+      ...DEFAULT_PREFERENCES,
+      launch_at_login: true,
+      open_window_at_launch: true,
+      notifications_enabled: false,
+      confirm_before_stop: false,
+      settings_path: '/tmp/settings.json',
+    });
+
+    for (const invalid of [4, 301, 0, -5, 10.5, '10', null, undefined]) {
+      expect(preferencesWithDefaults({ refresh_interval_seconds: invalid }).refresh_interval_seconds).toBe(10);
+    }
+    expect(preferencesWithDefaults({ refresh_interval_seconds: 5 }).refresh_interval_seconds).toBe(5);
+    expect(preferencesWithDefaults({ refresh_interval_seconds: 300 }).refresh_interval_seconds).toBe(300);
+    expect(preferencesWithDefaults({ auto_refresh: 'yes', settings_path: 42 })).toEqual(DEFAULT_PREFERENCES);
+  });
+
+  it('converts valid refresh intervals to milliseconds and falls back to ten seconds', () => {
+    expect(refreshIntervalMilliseconds(5)).toBe(5_000);
+    expect(refreshIntervalMilliseconds(300)).toBe(300_000);
+    expect(refreshIntervalMilliseconds(10)).toBe(10_000);
+    expect(refreshIntervalMilliseconds(4)).toBe(10_000);
+    expect(refreshIntervalMilliseconds(301)).toBe(10_000);
+    expect(refreshIntervalMilliseconds(10.5)).toBe(10_000);
+    expect(refreshIntervalMilliseconds(undefined)).toBe(10_000);
   });
 });
 

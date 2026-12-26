@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-26, based on `main` @ `f2cd46d`.
+**Snapshot:** 2026-12-26, based on `main` @ `6cf1239`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -35,9 +35,9 @@ pnpm tauri dev
 
 The first Rust build takes a while. The first launch always shows the main
 window. Later launches start hidden in the menu bar by default; enable **Open
-window at launch** in the macOS settings panel to show the window on later
-launches. Use **Open App** from the tray to show it, and closing the window
-hides it again. The app has no Dock icon.
+window at launch** in the header **Preferences** dialog to show the window on
+later launches. Use **Open App** from the tray to show it, and closing the
+window hides it again. The app has no Dock icon.
 
 `pnpm tauri dev` runs the complete desktop app (it starts the Vite dev server
 through `beforeDevCommand`). `pnpm dev` starts only the browser frontend; Tauri
@@ -158,8 +158,8 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
-- The suites contain 53 Rust tests and 91 Vitest tests (68 in
-  `src/App.test.tsx`, 23 in `src/lib/colima.test.ts`).
+- The suites contain 61 Rust tests and 111 Vitest tests (85 in
+  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`).
 - Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
   `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
   formatting (including the optional `kubernetes` flag), profile-list parsing,
@@ -167,10 +167,13 @@ At this snapshot:
   start flag, stop/lifecycle flag builders, delete-confirmation validation,
   operation action names, failure/timeout/cancellation messages, the operation
   guard, subprocess stream capture, timeout/cancel handling, and shared
-  fixtures. They also cover tray tooltip formatting, `MacosSettings` snake_case
-  serialization, startup-settings fallback/persistence/unknown-field
-  preservation, the first-run/window-show decision, notification window gating
-  and copy, Kubernetes config parsing and Colima config-base precedence,
+  fixtures. They also cover tray tooltip formatting; `Preferences`/`AppSettings`
+  snake_case shapes and defaults; partial preference patches; refresh-interval
+  validation (5..=300) and invalid stored-value normalization; missing-field
+  and malformed settings fallback, failed-save rollback, reset defaults, and
+  unknown-field preservation; the first-run/window-show decision; notification
+  window gating (including the `notifications_enabled` gate) and copy;
+  Kubernetes config parsing and Colima config-base precedence,
   context/kubeconfig resolution, the `kubectl` PATH lookup, profile enrichment,
   and `KubernetesInfo` snake_case serialization. Run them with
   `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
@@ -183,12 +186,18 @@ At this snapshot:
   Cancel operation, plus the Kubernetes panel's live/config/unknown/mismatch
   states, tri-state toggle persistence and storage migration, disabled-state
   rules, `+k3s` runtime handling, copyable details, documentation commands,
-  loading/error/retry, failure guidance, and macOS settings loading/retry,
-  saving state, actual returned values, and availability when Colima is missing;
-  `src/lib/colima.test.ts` covers helpers, lifecycle argument contracts,
-  cancellation warnings, the type-key contract, Kubernetes preference, flag,
-  and preview mapping, runtime normalization and support checks, and
-  `classifyKubernetesFailure`.
+  loading/error/retry, failure guidance, and the Preferences dialog's
+  accessibility, focus handling (including the reset-confirmation focus
+  handoff), loading/retry, per-control saving/error state, default-profile
+  busy/error feedback, launch-at-login actual values, default-profile
+  selection, settings-path copy, reset confirmation/outcome/partial-warning/
+  failure, and availability when Colima is missing.
+  They also cover auto-refresh and interval changes, confirm-before-stop, and
+  the notification toggle. `src/lib/colima.test.ts` covers helpers, lifecycle
+  argument contracts, cancellation warnings, the type-key contract, Kubernetes
+  preference, flag, and preview mapping, runtime normalization and support
+  checks, `classifyKubernetesFailure`, and preference default/validation/
+  normalization helpers.
   `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
   matchers. Run `pnpm test` or `pnpm test:watch`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
@@ -211,9 +220,10 @@ items that need a built `.app` are called out at the end of the checklist:
 
 1. A first run (or a cleared `first-run-complete` marker) shows the window and
    welcome card regardless of the startup preference. With **Open window at
-   launch** off (the default), later launches start hidden in the menu bar and
-   **Open App** shows/focuses the window; with it on, later launches show the
-   window. Confirm the preference persists across restarts.
+   launch** off (the default) in the header **Preferences** dialog, later
+   launches start hidden in the menu bar and **Open App** shows/focuses the
+   window; with it on, later launches show the window. Confirm the preference
+   persists across restarts.
 2. Status renders correctly for a stopped and a running VM, including missing
    detail values.
 3. Multiple profiles appear with all list fields; switching changes the
@@ -244,11 +254,13 @@ items that need a built `.app` are called out at the end of the checklist:
 8. Start, Stop, and lifecycle controls stay disabled until the post-action
    refresh completes. Activity shows the action-specific phase, elapsed time,
    log tail, Copy log, and a warned Cancel operation.
-9. Stop opens a confirmation dialog; the running-container warning is shown,
-   Kubernetes is called out when live status or the config-enriched profile
-   reports it, and the Force stop checkbox shows its warning. Cancel or Escape
-   closes without starting an operation; confirming passes the selected
-   profile and `force` only when checked.
+9. With **Confirm before stopping** on (the default), Stop opens a confirmation
+   dialog; the running-container warning is shown, Kubernetes is called out
+   when live status or the config-enriched profile reports it, and the Force
+   stop checkbox shows its warning. Cancel or Escape closes without starting an
+   operation; confirming passes the selected profile and `force` only when
+   checked. Turn the preference off and confirm Stop opens no dialog, calls
+   `colima_stop` with `force: false`, and never sends a force option.
 10. Restart and Update are enabled only while the selected profile is running;
     Prune is available whether it is running or stopped; Delete is disabled
     while running. Every action button is disabled while an operation is in
@@ -272,26 +284,60 @@ items that need a built `.app` are called out at the end of the checklist:
     trigger it, and unrelated errors do not trigger Kubernetes guidance.
 13. Health and diagnostics shows path/source, version, default profile,
     platform, Re-check, Copy diagnostics, and install/update links.
-14. Window focus, visibility, the 10-second poll, and tray actions keep the
-    window and tray in sync; tray failures bring the window forward with the
-    error.
+14. With auto-refresh on, window focus, visibility, the configured interval
+    (10 seconds by default), and tray actions keep the window and tray in sync;
+    tray failures bring the window forward with the error. Confirm changing the
+    interval applies without a reload, and turning auto-refresh off stops timer
+    and focus/visibility refreshes while manual Refresh and status-event
+    updates still work.
 15. Closing the window hides it; the tray remains available.
 16. Light and dark appearances remain readable; a narrow window does not
     overflow, and reduced-motion preferences disable the animations.
-17. In **macOS settings**, **Launch at login** enables/disables the macOS login
-    item (a `LaunchAgent`) and the switch reflects the value returned by the
-    backend; confirm the login item in System Settings. Exercise saving,
-    inline save errors, and **Retry** after a load error.
-18. From a built `.app`, launch a second instance (or reopen the app while its
+17. The **Preferences** button in the header opens an accessible modal dialog
+    (focus trap, Escape to close, focus restored on close). It shows loading and
+    a load error with **Retry**, exposes the Status refresh, Notifications,
+    Behavior, Startup, and Settings file sections, and disables each toggle or
+    select while its own save is pending with a **Saving…** label. During reset
+    the other controls are disabled and the reset button shows **Resetting…**.
+    Confirm an inline error keeps the previous value on a failed save, and that
+    the dialog stays available when Colima is missing. Copy the settings path
+    and check the displayed file; verify the tray reminder points to **Open
+    App**.
+18. In **Preferences**, **Launch at login** toggles the macOS login item (a
+    `LaunchAgent`) and reflects the value returned by the backend; confirm the
+    login item in System Settings. **Open window at launch** persists across
+    launches. **Default profile** changes the shared selected profile, survives
+    a restart, and shows its own **Saving…** state and inline error. **Reset to
+    defaults** asks for confirmation, moves focus to **Cancel** and restores it
+    to **Reset to defaults** after cancelling or resolving, clears the five
+    persisted fields, turns off launch at login, returns the selection to
+    `default` or the first profile where possible, and reports the outcome;
+    cancelling leaves values unchanged. A hard reset failure shows the error and
+    keeps the previous values displayed. A partial reset (persisted reset
+    succeeded but launch-at-login disabling failed) shows the warning, applies
+    the persisted defaults immediately, and still returns the selection to
+    `default` or the first profile. If that post-reset selection is rejected,
+    the failure appears inline under **Default profile** and the reset success
+    message is not shown.
+19. Change **Refresh interval** and confirm the new cadence applies without a
+    restart. Turn **Auto-refresh** off and confirm the timer and focus/visibility
+    refreshes stop while manual Refresh, post-action refreshes, and backend
+    status events still work. Turn **Confirm before stopping** off and confirm
+    Stop performs a direct graceful stop (`force: false`) with no dialog; turn
+    it back on and confirm the dialog returns. Toggle **Background
+    notifications** and confirm notifications are suppressed when off and still
+    only occur for hidden or minimized windows when on.
+20. From a built `.app`, launch a second instance (or reopen the app while its
     window is hidden): the existing process shows/focuses the window instead of
     opening a second window.
-19. With the main window hidden or minimized, a guarded operation posts a
-    notification for both success and failure. The title is
+21. With **Background notifications** on and the main window hidden or
+    minimized, a guarded operation posts a notification for both success and
+    failure. The title is
     `Colima <action> finished` or `failed`; the body names the profile and does
     not include raw output. A visible-window operation must not notify. Allow
     notifications in **System Settings → Notifications → Colima Manager**; the
-    app has no notification toggle or permission command.
-20. The tray uses the dedicated template icon and its tooltip reads
+    app has no in-app permission command (the toggle lives in **Preferences**).
+22. The tray uses the dedicated template icon and its tooltip reads
     `Colima Manager — <profile>: Running|Stopped|Unavailable` (initially
     `Checking…`). **Refresh** refreshes tray status and the window; **Open
     App**, Start/Stop, and **Quit** keep their existing behavior.
@@ -329,9 +375,11 @@ toggle, preview, and read-only info with injected configs.
 
 | Symptom                                                  | Check                                                                                                                                                                                                                                                                                  |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| App window is not visible after `pnpm tauri dev`         | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable the setting. A fresh first run always shows the window.                                                                                           |
-| Launch at login does not take effect                     | Check **macOS settings** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                                                                                                     |
-| No notification after an operation                       | Notifications only appear when the operation finishes while the window is hidden or minimized. Check **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt or toggle.                                                                             |
+| App window is not visible after `pnpm tauri dev`         | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable it in **Preferences**. A fresh first run always shows the window.                                                                                 |
+| Launch at login does not take effect                     | Check **Preferences** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                                                                                                        |
+| No notification after an operation                       | Notifications only appear when **Background notifications** is on and the operation finishes while the window is hidden or minimized. Check **Preferences** and **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt.                            |
+| Refresh interval is rejected or reset to 10              | The valid range is 5–300 seconds. `update_preferences` returns `Refresh interval must be between 5 and 300 seconds.` for invalid input; an invalid value already stored in `settings.json` normalizes to 10 on load. Check the message under the interval control.                     |
+| Reset reports launch-at-login failure                    | The persisted preferences were reset before launch at login is disabled, so the dialog shows the warning and already reflects the reset defaults. Check **Preferences** → **Launch at login** and the macOS login items, then retry.                                                |
 | `colima` not found when launched from Finder/app bundle  | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                                                                                               |
 | Vite fails with "Port 1420 is already in use"            | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                                                                                              |
 | `pnpm lint:check` cannot create a `pnpm dlx` cache       | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                                                                                                           |

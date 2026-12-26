@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { STATUS_REFRESH_INTERVAL_MS } from './hooks/useColima';
@@ -10,7 +11,7 @@ import {
   type ColimaProfileList,
   type ColimaStatus,
   type KubernetesInfo,
-  type MacosSettings,
+  type Preferences,
 } from './lib/colima';
 
 const api = vi.hoisted(() => ({
@@ -97,6 +98,20 @@ const DIAGNOSTICS: ColimaDiagnostics = {
   selected_profile: 'default',
 };
 
+const PREFERENCES: Preferences = {
+  launch_at_login: false,
+  open_window_at_launch: false,
+  auto_refresh: true,
+  refresh_interval_seconds: 10,
+  notifications_enabled: true,
+  confirm_before_stop: true,
+  settings_path: '/Users/test/Library/Application Support/com.colima-manager/settings.json',
+};
+
+function makePreferences(overrides: Partial<Preferences> = {}): Preferences {
+  return { ...PREFERENCES, ...overrides };
+}
+
 function kubernetesInfo(overrides: Partial<KubernetesInfo> = {}): KubernetesInfo {
   return {
     profile: 'default',
@@ -114,6 +129,8 @@ function kubernetesInfo(overrides: Partial<KubernetesInfo> = {}): KubernetesInfo
 }
 
 function defaultHandlers(): Record<string, Handler> {
+  let currentPreferences = makePreferences();
+
   return {
     list_colima_profiles: () => PROFILE_LIST,
     get_colima_status: () => STOPPED,
@@ -131,9 +148,21 @@ function defaultHandlers(): Record<string, Handler> {
     open_update_guide: () => undefined,
     open_kubernetes_guide: () => undefined,
     open_k3s_requirements: () => undefined,
-    get_macos_settings: () => ({ launch_at_login: false, open_window_at_launch: true }),
-    set_launch_at_login: (args) => (args as { enabled: boolean }).enabled,
-    set_open_window_at_launch: (args) => (args as { enabled: boolean }).enabled,
+    get_preferences: () => currentPreferences,
+    update_preferences: (args) => {
+      const { patch } = args as { patch: Partial<Preferences> };
+      currentPreferences = { ...currentPreferences, ...patch };
+      return currentPreferences;
+    },
+    reset_preferences: () => {
+      currentPreferences = makePreferences();
+      return { preferences: currentPreferences, warning: null };
+    },
+    set_launch_at_login: (args) => {
+      const enabled = (args as { enabled: boolean }).enabled;
+      currentPreferences = { ...currentPreferences, launch_at_login: enabled };
+      return enabled;
+    },
   };
 }
 
@@ -190,6 +219,11 @@ function emit(name: string, payload: unknown) {
 
 async function waitForStatus(label: string) {
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(label));
+}
+
+function openPreferences(): HTMLElement {
+  fireEvent.click(screen.getByRole('button', { name: 'Preferences' }));
+  return screen.getByRole('dialog', { name: 'Preferences' });
 }
 
 describe('status rendering', () => {
@@ -1533,73 +1567,249 @@ describe('Kubernetes failure guidance', () => {
   });
 });
 
-describe('macOS settings', () => {
-  it('loads settings on mount and stays available when Colima is missing', async () => {
+describe('preferences dialog', () => {
+  it('opens an accessible dialog, loads values, traps focus, and restores focus on close', async () => {
     handlers.list_colima_profiles = () =>
       Promise.reject(new Error('Colima executable not found in PATH. Install Colima or set COLIMA_PATH.'));
-    const pending = deferred<MacosSettings>();
-    handlers.get_macos_settings = () => pending.promise;
+    const pending = deferred<Preferences>();
+    handlers.get_preferences = () => pending.promise;
 
     render(<App />);
-
     expect(await screen.findByRole('heading', { name: 'Set up Colima' })).toBeInTheDocument();
-    const region = await screen.findByRole('region', { name: 'macOS settings' });
-    expect(within(region).getByRole('status')).toHaveTextContent('Loading macOS settings…');
-    expect(within(region).queryByRole('switch')).not.toBeInTheDocument();
+
+    const opener = screen.getByRole('button', { name: 'Preferences' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    const dialog = screen.getByRole('dialog', { name: 'Preferences' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveAccessibleName('Preferences');
+    const close = within(dialog).getByRole('button', { name: 'Close preferences' });
+    expect(close).toHaveFocus();
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Loading preferences…');
+    expect(within(dialog).queryByRole('switch')).not.toBeInTheDocument();
 
     await act(async () => {
-      pending.resolve({ launch_at_login: true, open_window_at_launch: false });
+      pending.resolve(
+        makePreferences({
+          launch_at_login: true,
+          open_window_at_launch: true,
+          auto_refresh: false,
+          refresh_interval_seconds: 30,
+          notifications_enabled: false,
+          confirm_before_stop: false,
+        }),
+      );
       await Promise.resolve();
     });
 
-    const launchAtLogin = await within(region).findByRole('switch', { name: 'Launch at login' });
-    expect(launchAtLogin).toBeChecked();
-    expect(within(region).getByRole('switch', { name: 'Open window at launch' })).not.toBeChecked();
-    expect(within(region).getByText(/The first launch always opens this window/)).toBeInTheDocument();
-    expect(within(region).getByText(/macOS notification permission is managed in System Settings/)).toBeInTheDocument();
-    expect(within(region).getByText(/menu-bar icon/)).toBeInTheDocument();
-    expect(api.invoke).toHaveBeenCalledWith('get_macos_settings');
+    expect(await within(dialog).findByRole('switch', { name: 'Launch at login' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Open window at launch' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Auto-refresh' })).not.toBeChecked();
+    const interval = within(dialog).getByRole('combobox', { name: 'Refresh interval' });
+    expect(interval).toHaveValue('30');
+    expect(interval).toBeDisabled();
+    expect(within(dialog).getByRole('switch', { name: 'Background notifications' })).not.toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Confirm before stopping' })).not.toBeChecked();
+    expect(within(dialog).getByText(/first launch always opens this window/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/macOS System Settings/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toBeDisabled();
+    expect(within(dialog).getByText(/menu-bar icon/)).toBeInTheDocument();
+    expect(api.invoke).toHaveBeenCalledWith('get_preferences');
+
+    // Focus is contained: Shift+Tab from the first control wraps to the last,
+    // and Tab from the last returns to the close button.
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+    const reset = within(dialog).getByRole('button', { name: 'Reset to defaults' });
+    expect(reset).toHaveFocus();
+    fireEvent.keyDown(reset, { key: 'Tab' });
+    expect(close).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Preferences' })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+
+    fireEvent.click(opener);
+    const reopened = screen.getByRole('dialog', { name: 'Preferences' });
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Close preferences' }));
+    expect(screen.queryByRole('dialog', { name: 'Preferences' })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 
-  it('invokes the matching commands with enabled and reflects the returned values', async () => {
-    handlers.get_macos_settings = () => ({ launch_at_login: false, open_window_at_launch: true });
-    const launchAtLogin = vi.fn(() => true);
-    const openWindowAtLaunch = vi.fn(() => false);
-    handlers.set_launch_at_login = launchAtLogin;
-    handlers.set_open_window_at_launch = openWindowAtLaunch;
+  it('moves focus into the reset confirmation and restores it after cancelling or resolving', async () => {
+    const user = userEvent.setup();
 
     render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const resetStart = await within(dialog).findByRole('button', { name: 'Reset to defaults' });
 
-    const launch = await screen.findByRole('switch', { name: 'Launch at login' });
-    const openWindow = screen.getByRole('switch', { name: 'Open window at launch' });
-    expect(launch).not.toBeChecked();
-    expect(openWindow).toBeChecked();
+    resetStart.focus();
+    await user.click(resetStart);
 
-    fireEvent.click(launch);
-    await waitFor(() => expect(launchAtLogin).toHaveBeenCalledWith({ enabled: true }));
-    await waitFor(() => expect(launch).toBeChecked());
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveFocus();
+    expect(within(dialog).getByRole('group', { name: 'Confirm reset preferences' })).toBeInTheDocument();
 
-    fireEvent.click(openWindow);
-    await waitFor(() => expect(openWindowAtLaunch).toHaveBeenCalledWith({ enabled: false }));
-    await waitFor(() => expect(openWindow).not.toBeChecked());
+    // Tab from the last confirmation control stays inside the dialog instead of
+    // escaping to the background Preferences opener.
+    const confirm = within(dialog).getByRole('button', { name: 'Reset preferences' });
+    confirm.focus();
+    await user.tab();
+    expect(within(dialog).getByRole('button', { name: 'Close preferences' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Preferences' })).not.toHaveFocus();
+
+    await user.click(cancel);
+    expect(within(dialog).getByRole('button', { name: 'Reset to defaults' })).toHaveFocus();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reset to defaults' })).toHaveFocus());
   });
 
-  it('disables the toggle while saving and applies the actual returned value', async () => {
-    handlers.get_macos_settings = () => ({ launch_at_login: true, open_window_at_launch: true });
+  it('saves each preference with only the changed field and applies the returned snapshot', async () => {
+    handlers.get_preferences = () => makePreferences();
+    const updates: unknown[] = [];
+    let serverPreferences = makePreferences();
+    handlers.update_preferences = (args) => {
+      updates.push(args);
+      const { patch } = args as { patch: Partial<Preferences> };
+      serverPreferences = { ...serverPreferences, ...patch };
+      if ('auto_refresh' in patch) {
+        // The response is authoritative: a returned change to another field
+        // must also be applied to the UI.
+        serverPreferences = { ...serverPreferences, refresh_interval_seconds: 60 };
+      }
+      return serverPreferences;
+    };
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+
+    const interval = within(dialog).getByRole('combobox', { name: 'Refresh interval' });
+    expect(
+      within(interval)
+        .getAllByRole('option')
+        .map((option) => Number(option.getAttribute('value'))),
+    ).toEqual([5, 10, 30, 60]);
+    fireEvent.change(interval, { target: { value: '30' } });
+    await waitFor(() => expect(interval).toHaveValue('30'));
+
+    const notifications = within(dialog).getByRole('switch', { name: 'Background notifications' });
+    fireEvent.click(notifications);
+    await waitFor(() => expect(notifications).not.toBeChecked());
+
+    const confirmStop = within(dialog).getByRole('switch', { name: 'Confirm before stopping' });
+    fireEvent.click(confirmStop);
+    await waitFor(() => expect(confirmStop).not.toBeChecked());
+
+    const openWindow = within(dialog).getByRole('switch', { name: 'Open window at launch' });
+    fireEvent.click(openWindow);
+    await waitFor(() => expect(openWindow).toBeChecked());
+
+    const autoRefresh = within(dialog).getByRole('switch', { name: 'Auto-refresh' });
+    fireEvent.click(autoRefresh);
+    await waitFor(() => expect(autoRefresh).not.toBeChecked());
+    await waitFor(() => expect(interval).toHaveValue('60'));
+
+    expect(updates).toEqual([
+      { patch: { refresh_interval_seconds: 30 } },
+      { patch: { notifications_enabled: false } },
+      { patch: { confirm_before_stop: false } },
+      { patch: { open_window_at_launch: true } },
+      { patch: { auto_refresh: false } },
+    ]);
+  });
+
+  it('shows the backend refresh interval error and keeps the previous interval', async () => {
+    handlers.get_preferences = () => makePreferences();
+    handlers.update_preferences = () =>
+      Promise.reject(new Error('Refresh interval must be between 5 and 300 seconds.'));
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const interval = await within(dialog).findByRole('combobox', { name: 'Refresh interval' });
+    expect(
+      within(interval)
+        .getAllByRole('option')
+        .map((option) => Number(option.getAttribute('value'))),
+    ).toEqual([5, 10, 30, 60]);
+
+    fireEvent.change(interval, { target: { value: '30' } });
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not update Refresh interval: Refresh interval must be between 5 and 300 seconds.',
+    );
+    expect(interval).toHaveValue('10');
+    expect(interval).toBeEnabled();
+  });
+
+  it('tracks saving and error state independently for each control', async () => {
+    const pending = deferred<Preferences>();
+    handlers.update_preferences = (args) => {
+      const { patch } = args as { patch: Partial<Preferences> };
+      if ('notifications_enabled' in patch) return pending.promise;
+      if ('confirm_before_stop' in patch) return Promise.reject(new Error('Could not write settings'));
+      return makePreferences(patch);
+    };
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const notifications = await within(dialog).findByRole('switch', { name: 'Background notifications' });
+    const autoRefresh = within(dialog).getByRole('switch', { name: 'Auto-refresh' });
+    const confirmStop = within(dialog).getByRole('switch', { name: 'Confirm before stopping' });
+
+    fireEvent.click(notifications);
+    await waitFor(() => expect(notifications).toBeDisabled());
+    expect(notifications).toBeChecked();
+    expect(autoRefresh).toBeEnabled();
+    expect(confirmStop).toBeEnabled();
+    expect(within(dialog).getByText('Saving…')).toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve(makePreferences({ notifications_enabled: false }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(notifications).not.toBeChecked());
+    expect(notifications).toBeEnabled();
+    expect(within(dialog).queryByText('Saving…')).not.toBeInTheDocument();
+
+    fireEvent.click(confirmStop);
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not update Confirm before stopping: Could not write settings',
+    );
+    expect(confirmStop).toBeChecked();
+    expect(confirmStop).toBeEnabled();
+    expect(autoRefresh).toBeEnabled();
+
+    fireEvent.click(autoRefresh);
+    await waitFor(() => expect(autoRefresh).not.toBeChecked());
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(/Confirm before stopping/);
+  });
+
+  it('saves launch at login through the OS command and applies the actual returned value', async () => {
+    handlers.get_preferences = () => makePreferences({ launch_at_login: true });
     const pending = deferred<boolean>();
     const launchAtLogin = vi.fn(() => pending.promise);
     handlers.set_launch_at_login = launchAtLogin;
 
     render(<App />);
-
-    const launch = await screen.findByRole('switch', { name: 'Launch at login' });
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const launch = await within(dialog).findByRole('switch', { name: 'Launch at login' });
     expect(launch).toBeChecked();
+
     fireEvent.click(launch);
     await waitFor(() => expect(launchAtLogin).toHaveBeenCalledWith({ enabled: false }));
-
     expect(launch).toBeDisabled();
     expect(launch).toBeChecked();
-    expect(screen.getByText('Saving…')).toBeInTheDocument();
+    expect(within(dialog).getByText('Saving…')).toBeInTheDocument();
+    expect(within(dialog).getByRole('switch', { name: 'Background notifications' })).toBeEnabled();
 
     await act(async () => {
       pending.resolve(true);
@@ -1608,48 +1818,469 @@ describe('macOS settings', () => {
 
     await waitFor(() => expect(launch).not.toBeDisabled());
     expect(launch).toBeChecked();
-    expect(screen.queryByText('Saving…')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Saving…')).not.toBeInTheDocument();
+    expect(api.invoke).not.toHaveBeenCalledWith('update_preferences', expect.anything());
   });
 
-  it('shows a load error with Retry and reloads the settings', async () => {
-    let attempts = 0;
-    handlers.get_macos_settings = () => {
-      attempts += 1;
-      return attempts === 1
-        ? Promise.reject(new Error('settings store unavailable'))
-        : { launch_at_login: false, open_window_at_launch: true };
-    };
-
-    render(<App />);
-
-    const region = await screen.findByRole('region', { name: 'macOS settings' });
-    expect(await within(region).findByRole('alert')).toHaveTextContent(
-      'Could not load macOS settings: settings store unavailable',
-    );
-    expect(within(region).queryByRole('switch')).not.toBeInTheDocument();
-
-    fireEvent.click(within(region).getByRole('button', { name: 'Retry' }));
-
-    const launch = await within(region).findByRole('switch', { name: 'Launch at login' });
-    expect(launch).not.toBeChecked();
-    expect(within(region).queryByRole('alert')).not.toBeInTheDocument();
-    expect(api.invoke.mock.calls.filter(([command]) => command === 'get_macos_settings')).toHaveLength(2);
-  });
-
-  it('shows an inline error and keeps the previous value when saving fails', async () => {
-    handlers.get_macos_settings = () => ({ launch_at_login: false, open_window_at_launch: true });
+  it('shows a launch-at-login error and keeps the previous value', async () => {
+    handlers.get_preferences = () => makePreferences({ launch_at_login: false });
     handlers.set_launch_at_login = () => Promise.reject(new Error('autostart unavailable'));
 
     render(<App />);
-
-    const region = await screen.findByRole('region', { name: 'macOS settings' });
-    const launch = await within(region).findByRole('switch', { name: 'Launch at login' });
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const launch = await within(dialog).findByRole('switch', { name: 'Launch at login' });
     fireEvent.click(launch);
 
-    expect(await within(region).findByRole('alert')).toHaveTextContent(
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       'Could not update Launch at login: autostart unavailable',
     );
     expect(launch).not.toBeChecked();
     expect(launch).not.toBeDisabled();
+  });
+
+  it('changes the default profile through the shared selected-profile path', async () => {
+    let selected = 'default';
+    const profiles = [DEFAULT_PROFILE, DOCKER_PROFILE];
+    handlers.list_colima_profiles = () => ({ profiles, selected_profile: selected });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+    };
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const select = await within(dialog).findByRole('combobox', { name: 'Default profile' });
+    expect(select).toHaveValue('default');
+    expect(
+      within(dialog).getByText(
+        'The selected profile is remembered across launches and drives the window and menu-bar tray.',
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: 'docker' } });
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'docker' }));
+    await waitFor(() => expect(select).toHaveValue('docker'));
+  });
+
+  it('shows the default profile select as busy while its change is pending', async () => {
+    const pending = deferred<void>();
+    let selected = 'default';
+    handlers.list_colima_profiles = () => ({
+      profiles: [DEFAULT_PROFILE, DOCKER_PROFILE],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+      return pending.promise;
+    };
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const select = await within(dialog).findByRole('combobox', { name: 'Default profile' });
+
+    fireEvent.change(select, { target: { value: 'docker' } });
+    await waitFor(() => expect(select).toBeDisabled());
+    expect(select).toHaveAttribute('aria-busy', 'true');
+    expect(within(dialog).getByText('Saving…')).toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(select).toBeEnabled());
+    await waitFor(() => expect(select).toHaveValue('docker'));
+    expect(within(dialog).queryByText('Saving…')).not.toBeInTheDocument();
+  });
+
+  it('shows a default profile change failure inline in the preferences dialog', async () => {
+    const selected = 'default';
+    handlers.list_colima_profiles = () => ({
+      profiles: [DEFAULT_PROFILE, DOCKER_PROFILE],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = () => Promise.reject(new Error('Could not save the selected profile'));
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const select = await within(dialog).findByRole('combobox', { name: 'Default profile' });
+    expect(select).toHaveValue('default');
+
+    fireEvent.change(select, { target: { value: 'docker' } });
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not update Default profile: Could not save the selected profile',
+    );
+    expect(select).toHaveValue('default');
+    expect(select).toBeEnabled();
+    expect(selected).toBe('default');
+  });
+
+  it('disables the default profile select when there are no profiles', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [], selected_profile: 'default' });
+
+    render(<App />);
+    expect(await screen.findByText(/No Colima profiles were found/)).toBeInTheDocument();
+    const dialog = openPreferences();
+    const select = await within(dialog).findByRole('combobox', { name: 'Default profile' });
+    expect(select).toBeDisabled();
+    expect(within(select).getByRole('option', { name: 'No profiles available' })).toBeInTheDocument();
+  });
+
+  it('shows the settings path and copies it, including copy errors', async () => {
+    const settingsPath = '/Users/test/Library/Application Support/com.colima-manager/settings.json';
+    handlers.get_preferences = () => makePreferences({ settings_path: settingsPath });
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    await within(dialog).findByRole('switch', { name: 'Launch at login' });
+    expect(within(dialog).getByText(settingsPath)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Copy settings path' }));
+    await waitFor(() => expect(clipboardWriteText).toHaveBeenCalledWith(settingsPath));
+    expect(await within(dialog).findByText('Settings path copied.')).toBeInTheDocument();
+
+    clipboardWriteText.mockRejectedValueOnce(new Error('clipboard denied'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Copy settings path' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not copy the settings path: clipboard denied',
+    );
+  });
+
+  it('resets preferences, turns off launch at login, and returns to the default profile', async () => {
+    let selected = 'docker';
+    handlers.list_colima_profiles = () => ({ profiles: [DOCKER_PROFILE, DEFAULT_PROFILE], selected_profile: selected });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+    };
+    handlers.get_preferences = () =>
+      makePreferences({
+        launch_at_login: true,
+        auto_refresh: false,
+        refresh_interval_seconds: 60,
+        notifications_enabled: false,
+        confirm_before_stop: false,
+        open_window_at_launch: true,
+      });
+    const reset = vi.fn(() => ({ preferences: makePreferences(), warning: null }));
+    handlers.reset_preferences = reset;
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const autoRefresh = await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    expect(autoRefresh).not.toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Launch at login' })).toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toHaveValue('docker');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    expect(reset).not.toHaveBeenCalled();
+    expect(within(dialog).getByText(/turn off Launch at login/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
+    expect(
+      await within(dialog).findByText('Preferences reset to defaults. Launch at login was turned off.'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('switch', { name: 'Auto-refresh' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Launch at login' })).not.toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Refresh interval' })).toHaveValue('10');
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'default' }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toHaveValue('default'),
+    );
+    expect(api.invoke).not.toHaveBeenCalledWith('update_preferences', expect.anything());
+  });
+
+  it('applies the reset snapshot and still returns to the default profile after a partial reset warning', async () => {
+    let selected = 'docker';
+    handlers.list_colima_profiles = () => ({
+      profiles: [DOCKER_PROFILE, DEFAULT_PROFILE],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+    };
+    handlers.get_preferences = () =>
+      makePreferences({
+        launch_at_login: true,
+        auto_refresh: false,
+        refresh_interval_seconds: 60,
+        notifications_enabled: false,
+        confirm_before_stop: false,
+        open_window_at_launch: true,
+      });
+    const warning = 'Preferences were reset, but launch at login could not be disabled: autostart unavailable';
+    handlers.reset_preferences = () => ({
+      // Launch at login stays on when disabling it failed.
+      preferences: makePreferences({ launch_at_login: true }),
+      warning,
+    });
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const autoRefresh = await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    expect(autoRefresh).not.toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toHaveValue('docker');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(warning);
+    // The backend snapshot is applied immediately, not left stale until restart.
+    expect(within(dialog).getByRole('switch', { name: 'Auto-refresh' })).toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Refresh interval' })).toHaveValue('10');
+    expect(within(dialog).getByRole('switch', { name: 'Background notifications' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Confirm before stopping' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Open window at launch' })).not.toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Launch at login' })).toBeChecked();
+    expect(
+      within(dialog).queryByText('Preferences reset to defaults. Launch at login was turned off.'),
+    ).not.toBeInTheDocument();
+
+    // The persisted reset succeeded, so the selection still returns to default.
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'default' }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toHaveValue('default'),
+    );
+  });
+
+  it('shows a reset-triggered default profile failure inline and hides the reset success message', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [DOCKER_PROFILE, DEFAULT_PROFILE],
+      selected_profile: 'docker',
+    });
+    const selection = deferred<void>();
+    handlers.set_selected_profile = () => selection.promise;
+    handlers.get_preferences = () => makePreferences({ auto_refresh: false });
+    handlers.reset_preferences = () => ({ preferences: makePreferences(), warning: null });
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    const select = within(dialog).getByRole('combobox', { name: 'Default profile' });
+    expect(select).toHaveValue('docker');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'default' }));
+    expect(select).toBeDisabled();
+    expect(select).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => {
+      selection.reject(new Error('Could not save the selected profile'));
+      await Promise.resolve();
+    });
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not update Default profile: Could not save the selected profile',
+    );
+    expect(
+      within(dialog).queryByText('Preferences reset to defaults. Launch at login was turned off.'),
+    ).not.toBeInTheDocument();
+    expect(select).toHaveValue('docker');
+    expect(select).toBeEnabled();
+    expect(within(dialog).getByRole('switch', { name: 'Auto-refresh' })).toBeChecked();
+  });
+
+  it('resets to the first profile when no profile named default exists', async () => {
+    let selected = 'other';
+    const devProfile: ColimaProfile = { ...DOCKER_PROFILE, name: 'dev' };
+    const otherProfile: ColimaProfile = { ...DEFAULT_PROFILE, name: 'other' };
+    handlers.list_colima_profiles = () => ({
+      profiles: [devProfile, otherProfile],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+    };
+    handlers.reset_preferences = () => ({ preferences: makePreferences(), warning: null });
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'dev' }));
+  });
+
+  it('shows a reset error and leaves the previous preferences in place', async () => {
+    handlers.get_preferences = () => makePreferences({ auto_refresh: false });
+    handlers.reset_preferences = () => Promise.reject(new Error('Could not save the app settings'));
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const autoRefresh = await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    expect(autoRefresh).not.toBeChecked();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not reset preferences: Could not save the app settings',
+    );
+    expect(autoRefresh).not.toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'Reset to defaults' })).toBeInTheDocument();
+    expect(api.invoke).not.toHaveBeenCalledWith('set_selected_profile', expect.anything());
+  });
+
+  it('shows a load error with Retry and reloads the preferences', async () => {
+    let attempts = 0;
+    handlers.get_preferences = () => {
+      attempts += 1;
+      return attempts === 1
+        ? Promise.reject(new Error('settings store unavailable'))
+        : makePreferences({ launch_at_login: true, open_window_at_launch: true });
+    };
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not load preferences: settings store unavailable',
+    );
+    expect(within(dialog).queryByRole('switch')).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+
+    expect(await within(dialog).findByRole('switch', { name: 'Launch at login' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Open window at launch' })).toBeChecked();
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.invoke.mock.calls.filter(([command]) => command === 'get_preferences')).toHaveLength(2);
+  });
+
+  it('keeps safe default confirmation behavior when preferences fail to load', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    handlers.get_preferences = () => Promise.reject(new Error('settings unavailable'));
+
+    render(<App />);
+    await waitForStatus('Running');
+    const dialog = openPreferences();
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not load preferences: settings unavailable',
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(screen.getByRole('dialog', { name: /Stop profile "default"/ })).toBeInTheDocument();
+    expect(api.invoke).not.toHaveBeenCalledWith('colima_stop', expect.anything());
+  });
+});
+
+describe('preferences behavior', () => {
+  it('stops directly when Confirm before stopping is turned off in preferences', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+
+    render(<App />);
+    await waitForStatus('Running');
+    const dialog = openPreferences();
+    const confirmStop = await within(dialog).findByRole('switch', { name: 'Confirm before stopping' });
+    expect(confirmStop).toBeChecked();
+
+    fireEvent.click(confirmStop);
+    await waitFor(() => expect(confirmStop).not.toBeChecked());
+    expect(api.invoke).toHaveBeenCalledWith('update_preferences', { patch: { confirm_before_stop: false } });
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    const stop = screen.getByRole('button', { name: 'Stop' });
+    expect(stop).not.toHaveAttribute('aria-haspopup');
+    fireEvent.click(stop);
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('colima_stop', { args: { profile: 'default', force: false } }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('disables timer, focus, and visibility polling when auto-refresh is off', async () => {
+    vi.useFakeTimers();
+    handlers.get_preferences = () => makePreferences({ auto_refresh: false });
+    const getStatus = vi.fn(() => STOPPED);
+    handlers.get_colima_status = getStatus;
+
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped');
+    const initialCalls = getStatus.mock.calls.length;
+    expect(initialCalls).toBeGreaterThan(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(getStatus).toHaveBeenCalledTimes(initialCalls);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(getStatus).toHaveBeenCalledTimes(initialCalls);
+
+    expect(listeners.has('colima-status-changed')).toBe(true);
+    emit('colima-status-changed', null);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getStatus.mock.calls.length).toBe(initialCalls + 1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getStatus.mock.calls.length).toBe(initialCalls + 2);
+  });
+
+  it('applies a changed refresh interval to polling without a reload', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    handlers.get_colima_status = () => {
+      calls += 1;
+      return STOPPED;
+    };
+
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('Stopped');
+    const baseline = calls;
+
+    const dialog = openPreferences();
+    const interval = within(dialog).getByRole('combobox', { name: 'Refresh interval' });
+    expect(interval).toHaveValue('10');
+    fireEvent.change(interval, { target: { value: '30' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(interval).toHaveValue('30');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close preferences' }));
+    expect(screen.queryByRole('dialog', { name: 'Preferences' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_000);
+    });
+    expect(calls).toBe(baseline);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(calls).toBe(baseline + 1);
   });
 });

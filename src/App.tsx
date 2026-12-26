@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useColima } from './hooks/useColima';
+import { usePreferences, type ResetPreferencesOutcome } from './hooks/usePreferences';
 import { ActivityPanel } from './components/ActivityPanel';
 import { HealthPanel } from './components/HealthPanel';
 import { KubernetesFailureGuidance } from './components/KubernetesFailureGuidance';
 import { KubernetesPanel } from './components/KubernetesPanel';
 import { LifecycleActions } from './components/LifecycleActions';
 import { LifecycleDialog, type LifecycleAction, type LifecycleChoice } from './components/LifecycleDialog';
-import { MacosSettingsPanel } from './components/MacosSettingsPanel';
+import { PreferencesDialog } from './components/PreferencesDialog';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { StartOptionsFields } from './components/StartOptionsFields';
 import {
@@ -99,6 +100,18 @@ function diskShrinkError(args: ColimaStartArgs, profile: ColimaProfile | null): 
 
 function App() {
   const {
+    preferences,
+    loading: preferencesLoading,
+    loadError: preferencesError,
+    saving: preferencesSaving,
+    errors: preferencesErrors,
+    reload: reloadPreferences,
+    updatePreferences,
+    resetPreferences,
+    setLaunchAtLogin,
+  } = usePreferences();
+
+  const {
     statusState,
     profiles,
     selectedProfile,
@@ -121,11 +134,15 @@ function App() {
     reportActionError,
     openInstallGuide,
     openUpdateGuide,
-  } = useColima();
+  } = useColima({
+    autoRefresh: preferences.auto_refresh,
+    refreshIntervalSeconds: preferences.refresh_interval_seconds,
+  });
 
   const [startOptions, setStartOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
   const [newProfileOptions, setNewProfileOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
   const [newProfileOpen, setNewProfileOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [showWelcome, setShowWelcome] = useState(() => !onboardingDismissed());
   const [dialogAction, setDialogAction] = useState<LifecycleAction | null>(null);
   const loadedOptionsFor = useRef<string | null>(null);
@@ -203,6 +220,12 @@ function App() {
   const openLifecycleDialog = (action: LifecycleAction) => {
     if (busy) return;
     setDialogAction(action);
+  };
+
+  const handleStop = () => {
+    if (busy) return;
+    if (preferences.confirm_before_stop) openLifecycleDialog('stop');
+    else void runAction('stop', { profile: selectedProfile, force: false });
   };
 
   const closeLifecycleDialog = () => setDialogAction(null);
@@ -296,13 +319,69 @@ function App() {
     }
   };
 
+  const closePreferences = () => setPreferencesOpen(false);
+
+  const handleResetPreferences = async (): Promise<ResetPreferencesOutcome> => {
+    const outcome = await resetPreferences();
+    if (!outcome.resetApplied) return outcome;
+    // "Default profile" is the shared selected-profile state, not a persisted
+    // preference field. Resetting returns to the profile named default (or the
+    // first profile) through the same path as the profile switcher.
+    const nextProfile = profiles.find((profile) => profile.name === 'default') ?? profiles[0];
+    if (!busy && nextProfile && nextProfile.name !== selectedProfile) {
+      const selection = await selectProfile(nextProfile.name);
+      if (!selection.ok && selection.error) {
+        return { ...outcome, profileError: selection.error };
+      }
+    }
+    return outcome;
+  };
+
+  const appHeader = (
+    <header className="header">
+      <h1 className="app-title">Colima Manager</h1>
+      <p className="app-subtitle">Container runtime management for macOS</p>
+      <button
+        type="button"
+        className="btn btn-preferences"
+        onClick={() => setPreferencesOpen(true)}
+        aria-haspopup="dialog"
+      >
+        Preferences
+      </button>
+    </header>
+  );
+
+  const preferencesDialog = preferencesOpen ? (
+    <PreferencesDialog
+      preferences={preferences}
+      loading={preferencesLoading}
+      loadError={preferencesError}
+      saving={preferencesSaving}
+      errors={preferencesErrors}
+      profiles={profiles}
+      selectedProfile={selectedProfile}
+      profileBusy={busy}
+      onRetryLoad={() => void reloadPreferences()}
+      onUpdate={updatePreferences}
+      onReset={handleResetPreferences}
+      onSetLaunchAtLogin={setLaunchAtLogin}
+      onSelectProfile={selectProfile}
+      onClose={closePreferences}
+    />
+  ) : null;
+
   if (statusState.kind === 'loading') {
     return (
       <main className="app">
-        <div className="loading-container" role="status" aria-live="polite">
-          <div className="spinner" aria-hidden="true"></div>
-          <p className="loading-text">Checking Colima status...</p>
+        <div className="dashboard">
+          {appHeader}
+          <div className="loading-container" role="status" aria-live="polite">
+            <div className="spinner" aria-hidden="true"></div>
+            <p className="loading-text">Checking Colima status...</p>
+          </div>
         </div>
+        {preferencesDialog}
       </main>
     );
   }
@@ -323,10 +402,7 @@ function App() {
   return (
     <main className="app">
       <div className="dashboard">
-        <header className="header">
-          <h1 className="app-title">Colima Manager</h1>
-          <p className="app-subtitle">Container runtime management for macOS</p>
-        </header>
+        {appHeader}
 
         {showWelcome && (
           <section className="welcome-card" aria-label="Welcome">
@@ -485,10 +561,10 @@ function App() {
                     {status?.active && (
                       <button
                         className={`btn btn-stop ${stopping ? 'btn-loading' : ''}`}
-                        onClick={() => openLifecycleDialog('stop')}
+                        onClick={handleStop}
                         disabled={busy}
                         aria-busy={stopping}
-                        aria-haspopup="dialog"
+                        aria-haspopup={preferences.confirm_before_stop ? 'dialog' : undefined}
                       >
                         {stopping ? (
                           <>
@@ -651,8 +727,6 @@ function App() {
           onUpdate={() => void openUpdateGuide()}
         />
 
-        <MacosSettingsPanel />
-
         <footer className="footer">
           {lastChecked && (
             <span className="last-checked">
@@ -681,6 +755,7 @@ function App() {
           onConfirm={confirmLifecycleAction}
         />
       )}
+      {preferencesDialog}
     </main>
   );
 }
