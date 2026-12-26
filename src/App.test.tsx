@@ -31,6 +31,7 @@ const STOPPED: ColimaStatus = {
   cpu: null,
   memory: null,
   disk: null,
+  kubernetes: false,
 };
 
 const RUNNING: ColimaStatus = {
@@ -39,6 +40,7 @@ const RUNNING: ColimaStatus = {
   cpu: 4,
   memory: '8 GB',
   disk: '100 GB',
+  kubernetes: false,
 };
 
 const DOCKER_RUNNING: ColimaStatus = {
@@ -99,6 +101,10 @@ function defaultHandlers(): Record<string, Handler> {
     get_diagnostics: () => DIAGNOSTICS,
     colima_start: () => undefined,
     colima_stop: () => undefined,
+    colima_restart: () => undefined,
+    colima_update: () => undefined,
+    colima_prune: () => undefined,
+    colima_delete: () => undefined,
     set_selected_profile: () => undefined,
     cancel_colima_operation: () => true,
     open_install_guide: () => undefined,
@@ -488,6 +494,328 @@ describe('operation state', () => {
       start.resolve();
       await Promise.resolve();
     });
+  });
+});
+
+describe('safe lifecycle actions', () => {
+  it('opens a Stop confirmation dialog before invoking the backend', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /Stop profile "default"/ })).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Stopping interrupts running containers and Kubernetes workloads/),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Kubernetes is enabled/)).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    expect(api.invoke).not.toHaveBeenCalledWith('colima_stop', expect.anything());
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm stop' }));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('colima_stop', { args: { profile: 'default', force: false } }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('offers a warned Force stop path that passes force true', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    const dialog = screen.getByRole('dialog');
+    const forceStop = within(dialog).getByRole('checkbox', { name: 'Force stop' });
+    expect(forceStop).not.toBeChecked();
+    expect(
+      within(dialog).getByText(
+        /Force stop skips graceful shutdown and may leave containers or filesystems inconsistent/,
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(forceStop);
+    expect(forceStop).toBeChecked();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm stop' }));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('colima_stop', { args: { profile: 'default', force: true } }),
+    );
+  });
+
+  it('shows the Kubernetes warning when the status reports Kubernetes enabled', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => ({ ...RUNNING, kubernetes: true });
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/Kubernetes is enabled for this profile\./)).toBeInTheDocument();
+  });
+
+  it('shows the Kubernetes warning when the profile reports Kubernetes enabled', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...RUNNING_PROFILE, kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_colima_status = () => RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/Kubernetes is enabled for this profile\./)).toBeInTheDocument();
+  });
+
+  it('disables Restart and Update while stopped but allows Prune and Delete', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    expect(screen.getByRole('heading', { name: 'Lifecycle actions' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Restart' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Update runtime' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prune caches' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toBeEnabled();
+    expect(screen.getByText('Start the profile to restart it.')).toBeInTheDocument();
+    expect(screen.getByText('Start the profile to update its runtime.')).toBeInTheDocument();
+  });
+
+  it('enables Restart and Update while running and disables Delete with a hint', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    expect(screen.getByRole('button', { name: 'Restart' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Update runtime' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Prune caches' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toBeDisabled();
+    expect(screen.getByText('Stop the profile before deleting it.')).toBeInTheDocument();
+  });
+
+  it('confirms Restart and invokes colima_restart with the selected profile', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /Restart profile "default"/ })).toBeInTheDocument();
+    expect(within(dialog).getByText(/interrupting running containers and Kubernetes workloads/)).toBeInTheDocument();
+    expect(api.invoke).not.toHaveBeenCalledWith('colima_restart', expect.anything());
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm restart' }));
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('colima_restart', { args: { profile: 'default' } }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('confirms Update runtime for the selected profile and invokes colima_update', async () => {
+    const dockerRunning: ColimaProfile = { ...DOCKER_PROFILE, status: 'Running', active: true };
+    handlers.list_colima_profiles = () => ({
+      profiles: [DEFAULT_PROFILE, dockerRunning],
+      selected_profile: 'docker',
+    });
+    handlers.get_colima_status = () => DOCKER_RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update runtime' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /Update runtime for "docker"/ })).toBeInTheDocument();
+    expect(within(dialog).getByText(/Updating the container runtime may take a while/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/must be running/)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm update' }));
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('colima_update', { args: { profile: 'docker' } }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('confirms Prune caches while stopped and invokes colima_prune', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prune caches' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /Prune caches for "default"/ })).toBeInTheDocument();
+    expect(within(dialog).getByText(/removes cached downloads and assets/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/downloaded again later/)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm prune' }));
+
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('colima_prune', { args: { profile: 'default' } }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('requires the exact profile name before enabling Delete and invokes colima_delete', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const deleteAction = screen.getByRole('button', { name: 'Delete profile' });
+    expect(deleteAction).toBeEnabled();
+    fireEvent.click(deleteAction);
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /Delete profile "default"/ })).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/All containers, data, and settings for this profile are permanently removed/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+
+    const confirm = within(dialog).getByRole('button', { name: 'Confirm delete' });
+    expect(confirm).toBeDisabled();
+    const input = within(dialog).getByLabelText(/Type the profile name/);
+    expect(input).toHaveValue('');
+
+    fireEvent.change(input, { target: { value: 'defaul' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(input, { target: { value: ' default ' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(input, { target: { value: 'default' } });
+    expect(confirm).toBeEnabled();
+    expect(api.invoke).not.toHaveBeenCalledWith('colima_delete', expect.anything());
+
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('colima_delete', {
+        args: { profile: 'default', confirm_name: 'default' },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('updates the selected profile through the list fallback after deleting it', async () => {
+    let profiles = [DEFAULT_PROFILE, DOCKER_PROFILE];
+    let selected = 'default';
+    handlers.list_colima_profiles = () => {
+      if (profiles.length > 0 && !profiles.some((profile) => profile.name === selected)) {
+        selected = profiles[0].name;
+      }
+      return { profiles, selected_profile: selected };
+    };
+    handlers.colima_delete = () => {
+      profiles = profiles.filter((profile) => profile.name !== 'default');
+    };
+    handlers.get_colima_status = (args) => {
+      const profile = (args as { profile?: string } | undefined)?.profile;
+      return profile === 'docker' ? RUNNING : STOPPED;
+    };
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete profile' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Type the profile name/), { target: { value: 'default' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm delete' }));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('colima_delete', {
+        args: { profile: 'default', confirm_name: 'default' },
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'docker profile' })).toBeChecked());
+    await waitForStatus('Running');
+  });
+
+  it('resets the force choice when reopened and closes a dialog with Escape', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    let dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Force stop' }));
+    expect(within(dialog).getByRole('checkbox', { name: 'Force stop' })).toBeChecked();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('checkbox', { name: 'Force stop' })).not.toBeChecked();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(api.invoke).not.toHaveBeenCalledWith('colima_stop', expect.anything());
+  });
+
+  it('resets the typed delete confirmation when reopened', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete profile' }));
+    let dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Type the profile name/), { target: { value: 'default' } });
+    expect(within(dialog).getByRole('button', { name: 'Confirm delete' })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete profile' }));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText(/Type the profile name/)).toHaveValue('');
+    expect(within(dialog).getByRole('button', { name: 'Confirm delete' })).toBeDisabled();
+    expect(api.invoke).not.toHaveBeenCalledWith('colima_delete', expect.anything());
+  });
+
+  it('closes the dialog and surfaces backend failures in the existing alert', async () => {
+    handlers.colima_prune = () => Promise.reject(new Error('prune failed badly'));
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prune caches' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm prune' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('prune failed badly');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('keeps lifecycle controls disabled and shows activity while a lifecycle operation runs', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    const restart = deferred<void>();
+    handlers.colima_restart = () => restart.promise;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm restart' }));
+
+    expect(within(dialog).getByRole('button', { name: 'Confirm restart' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Restart' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Update runtime' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Prune caches' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toBeDisabled();
+    expect(screen.getByText(/Activity — Restarting VM/)).toBeInTheDocument();
+    expect(screen.getByText(/Cancelling a restart/)).toBeInTheDocument();
+
+    await waitFor(() => expect(listeners.has('colima-operation-output')).toBe(true));
+    emit('colima-operation-output', { action: 'restart', stream: 'stdout', line: 'Restarting the VM' });
+    expect(await screen.findByText('Restarting the VM')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel operation' }));
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('cancel_colima_operation'));
+    expect(screen.getByRole('button', { name: 'Cancelling...' })).toBeDisabled();
+
+    await act(async () => {
+      restart.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 });
 

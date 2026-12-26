@@ -1,6 +1,6 @@
 # Architecture
 
-**Snapshot:** 2026-12-26, based on `main` @ `f9af90d`.
+**Snapshot:** 2026-12-26, based on `main` @ `5a49c3a`.
 
 This document describes how the application is wired at this snapshot. Update
 it whenever a command, data flow, lifecycle rule, or security boundary changes.
@@ -21,12 +21,13 @@ in React state or the Colima CLI's own state.
 ```text
 React UI (App.tsx, useColima hook)
    │  invoke("get_colima_status")
-   │  invoke("colima_start" | "colima_stop")
+   │  invoke("colima_start" | "colima_stop" | "colima_restart")
+   │  invoke("colima_update" | "colima_prune" | "colima_delete")
    ▼
 Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs)
    │  spawn_blocking(Command::new(resolved colima))
    ▼
-colima status --json / colima start / colima stop
+colima status --json / colima <start|stop|restart|update|prune|delete>
    │  stdout + stderr
    ▼
 Rust structs / Result<_, String> ──► React status state / action error banner
@@ -76,12 +77,14 @@ the entry point.
   selected-profile status, new-profile/start-options forms, activity drawer,
   health panel, onboarding, and error banner.
 - [`src/components/`](../src/components/) contains `ProfileSwitcher`,
-  `StartOptionsFields`, `HealthPanel`, and `ActivityPanel`.
+  `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `LifecycleActions`, and
+  `LifecycleDialog`.
 - [`src/hooks/useColima.ts`](../src/hooks/useColima.ts) owns the status/action
   state machine, profile and diagnostics state, Tauri calls, polling,
   cancellation, and event listeners.
 - [`src/lib/colima.ts`](../src/lib/colima.ts) holds shared TypeScript types and
-  pure helpers for start forms, phases, diagnostics, and redaction.
+  pure helpers for start forms, operation phases/cancellation warnings,
+  diagnostics, and redaction.
 - [`src/App.css`](../src/App.css) contains all styling, including a
   `prefers-color-scheme: dark` variant.
 - [`index.html`](../index.html) provides the root element and page title.
@@ -90,18 +93,18 @@ the entry point.
 
 ### State in `useColima`
 
-| State                                                     | Purpose                                                                                                                                                        |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `statusState`                                             | `loading`; `ready` with `ColimaStatus`, `stale`, and `error`; or `unavailable` with a message. A failed refresh keeps the last ready value but marks it stale. |
-| `profiles` / `selectedProfile`                            | The `colima list --json` summaries and the profile selected in the persisted backend state.                                                                    |
-| `operation: 'start' \| 'stop' \| null`                    | The window action/refresh sequence currently in flight. Action and refresh controls are disabled while non-null.                                               |
-| `refreshing`                                              | True while a list+status refresh is in flight; drives the subtle "Updating..." footer text.                                                                    |
-| `actionError: string \| null`                             | Persistent error from the latest action or tray event. It is cleared by Dismiss or the next action, never by a status refresh.                                 |
-| `lastChecked: Date \| null`                               | Time of the most recent completed status request.                                                                                                              |
-| `operationLog: string[]`                                  | Last 400 stdout/stderr lines from `colima-operation-output`, cleared at the next action.                                                                       |
-| `operationStartedAt` / `cancelling`                       | Local elapsed-time anchor and whether cancellation has been requested.                                                                                         |
-| `diagnostics` / `diagnosticsLoading` / `diagnosticsError` | Health data from `get_diagnostics` and its independent loading/error state.                                                                                    |
-| `requestVersion` / `actionInFlight`                       | Refs used to drop stale responses and reject a second action before React has rendered the busy state.                                                         |
+| State                                                     | Purpose                                                                                                                                                                                  |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `statusState`                                             | `loading`; `ready` with `ColimaStatus`, `stale`, and `error`; or `unavailable` with a message. A failed refresh keeps the last ready value but marks it stale.                           |
+| `profiles` / `selectedProfile`                            | The `colima list --json` summaries and the profile selected in the persisted backend state.                                                                                              |
+| `operation: Operation \| null`                            | The window action/refresh sequence currently in flight: `start`, `stop`, `restart`, `update`, `prune`, or `delete`. Lifecycle, dialog, and refresh controls are disabled while non-null. |
+| `refreshing`                                              | True while a list+status refresh is in flight; drives the subtle "Updating..." footer text.                                                                                              |
+| `actionError: string \| null`                             | Persistent error from the latest action or tray event. It is cleared by Dismiss or the next action, never by a status refresh.                                                           |
+| `lastChecked: Date \| null`                               | Time of the most recent completed status request.                                                                                                                                        |
+| `operationLog: string[]`                                  | Last 400 stdout/stderr lines from `colima-operation-output`, cleared at the next action.                                                                                                 |
+| `operationStartedAt` / `cancelling`                       | Local elapsed-time anchor and whether cancellation has been requested.                                                                                                                   |
+| `diagnostics` / `diagnosticsLoading` / `diagnosticsError` | Health data from `get_diagnostics` and its independent loading/error state.                                                                                                              |
+| `requestVersion` / `actionInFlight`                       | Refs used to drop stale responses and reject a second action before React has rendered the busy state.                                                                                   |
 
 `refreshStatus()` first calls `list_colima_profiles`, then
 `get_colima_status({ profile: selected_profile })`, under one request number.
@@ -115,9 +118,11 @@ actions, and on backend events; it never clears `actionError`.
 
 `runAction(action, args?)` clears `actionError`, invalidates pending status
 responses, records the operation start time, resets the log, and invokes
-`colima_start`/`colima_stop` with the supplied arguments. It awaits
-`refreshStatus()` before clearing the busy state and returns whether the call
-succeeded. `selectProfile()` persists the selection through
+the matching `colima_*` command from `OPERATION_COMMANDS` with the typed
+argument union for that action. It awaits `refreshStatus()` before clearing the
+busy state and returns whether the call succeeded. The hook's `actionInFlight`
+ref and the backend `OperationState` guard together reject overlapping
+operations. `selectProfile()` persists the selection through
 `set_selected_profile` and refreshes status/diagnostics; `cancelOperation()`
 asks the backend to flag the running operation for cancellation.
 `refreshDiagnostics()` and `recheck()` load/refresh health data.
@@ -141,9 +146,10 @@ started/finished events (refresh when no local action is in flight).
 - When Colima is missing or `COLIMA_PATH` is invalid, the normal dashboard is
   replaced by a setup panel with the actionable message, install command,
   Retry, and install/update guide actions.
-- `status.active === true`: status dot says **Running**, the **Stop** button is
-  shown, and four spec tiles may show CPUs, Memory, Disk, and Runtime. Missing
-  values show `—`; the Runtime tile is omitted when `container_runtime` is null.
+- `status.active === true`: status dot says **Running**, the **Stop** button
+  opens its confirmation dialog, and four spec tiles may show CPUs, Memory,
+  Disk, and Runtime. Missing values show `—`; the Runtime tile is omitted when
+  `container_runtime` is null.
 - Ready status with `active === false`: status says **Stopped**, **Start** is
   shown, and an expandable **Start options** form exposes CPU, memory, disk,
   architecture, runtime, and mount type. Fields are prefilled from the profile
@@ -152,15 +158,32 @@ started/finished events (refresh when no local action is in flight).
   are fixed for existing profiles; disk is guarded against shrinking.
 - `statusState.kind === 'unavailable'`: status says **Unavailable**, Start/Stop
   are not shown, and the card shows the error detail with a **Retry** button.
+- When at least one profile exists, a **Lifecycle actions** card offers
+  **Restart**, **Update runtime**, **Prune caches**, and **Delete profile**.
+  Restart and Update are disabled unless the selected profile is running, Prune
+  is available regardless of running state once status is known, and Delete is
+  disabled while running; hints explain the unavailable state, including an
+  unknown status. Every action is disabled while another operation runs.
+- Stop, Restart, Update, Prune, and Delete each open an accessible modal dialog
+  (`role="dialog"`, `aria-modal`, labelled title/description, focus trap,
+  Escape close, focus restoration, busy-disabled controls). Stop and Restart
+  explain that running containers and Kubernetes workloads are interrupted and
+  show a Kubernetes warning when either status or the profile list reports
+  Kubernetes enabled. Stop also offers a **Force stop** checkbox with a warning
+  that graceful shutdown is skipped and containers or filesystems may be left
+  inconsistent. Delete explains that all containers, data, and settings are
+  permanently removed and requires typing the exact profile name. Dialogs close
+  after the action result, leaving failures in the existing alert.
 - A single refresh icon sits in the card header and is disabled while an
   operation runs. The footer shows the last-checked time and "Updating..."
   while refreshing; a stale status gets a **Stale** badge and error detail.
 - A collapsible **Health and diagnostics** panel shows the executable path,
   discovery source, COLIMA_PATH value, Colima version, default profile state,
   platform, app version, Re-check, Copy diagnostics, and install/update guides.
-- **Activity** shows the current phase, elapsed time, live stdout/stderr tail,
-  Copy log, and a warning-labelled Cancel operation while a window action is
-  running. It remains as an Activity log after completion.
+- **Activity** shows an action-specific phase, elapsed time, live stdout/stderr
+  tail, Copy log, and a warning-labelled Cancel operation with an
+  action-specific cancellation warning while a window action is running. It
+  remains as an Activity log after completion.
 - Loading and status labels are `role="status"` live regions; decorative
   glyphs/spinners are `aria-hidden="true"`. `App.css` has `:focus-visible`
   outlines, a narrow-width layout, and a `prefers-reduced-motion` rule.
@@ -176,25 +199,30 @@ spawns processes, opens sockets, or reads files itself.
 registers them with `tauri::generate_handler![...]`. Pure CLI helpers and their
 data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs).
 
-| Command                   | Arguments                  | What it runs                                   | Returns                             |
-| ------------------------- | -------------------------- | ---------------------------------------------- | ----------------------------------- |
-| `get_colima_status`       | optional `profile`         | `colima --profile <name> status --json`        | `Result<ColimaStatus, String>`      |
-| `list_colima_profiles`    | none                       | `colima list --json`                           | `Result<ColimaProfileList, String>` |
-| `set_selected_profile`    | `profile`                  | Persists the selection and updates tray state  | `Result<(), String>`                |
-| `cancel_colima_operation` | none                       | Sets the cancellation flag on a running action | `bool`                              |
-| `get_diagnostics`         | none                       | Reads path, version, profiles, and platform    | `Result<ColimaDiagnostics, String>` |
-| `colima_start`            | optional `ColimaStartArgs` | `colima start` plus any supplied flags         | `Result<(), String>`                |
-| `colima_stop`             | optional `ColimaStopArgs`  | `colima stop` plus optional `--profile`        | `Result<(), String>`                |
-| `open_install_guide`      | none                       | macOS `open` on the Colima install URL         | `Result<(), String>`                |
-| `open_update_guide`       | none                       | macOS `open` on the Colima update guide        | `Result<(), String>`                |
+| Command                   | Arguments                                               | What it runs                                                                                                                                         | Returns                             |
+| ------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `get_colima_status`       | optional `profile`                                      | `colima --profile <name> status --json`                                                                                                              | `Result<ColimaStatus, String>`      |
+| `list_colima_profiles`    | none                                                    | `colima list --json`                                                                                                                                 | `Result<ColimaProfileList, String>` |
+| `set_selected_profile`    | `profile`                                               | Persists the selection and updates tray state                                                                                                        | `Result<(), String>`                |
+| `cancel_colima_operation` | none                                                    | Sets the cancellation flag on a running action                                                                                                       | `bool`                              |
+| `get_diagnostics`         | none                                                    | Reads path, version, profiles, and platform                                                                                                          | `Result<ColimaDiagnostics, String>` |
+| `colima_start`            | optional `ColimaStartArgs`                              | `colima start` plus any supplied flags                                                                                                               | `Result<(), String>`                |
+| `colima_stop`             | optional `ColimaStopArgs` (`profile`, `force`)          | `colima [--profile <name>] stop [--force]`                                                                                                           | `Result<(), String>`                |
+| `colima_restart`          | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> restart`                                                                                                                    | `Result<(), String>`                |
+| `colima_update`           | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> update`                                                                                                                     | `Result<(), String>`                |
+| `colima_prune`            | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> prune --force`                                                                                                              | `Result<(), String>`                |
+| `colima_delete`           | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force` | `Result<(), String>`                |
+| `open_install_guide`      | none                                                    | macOS `open` on the Colima install URL                                                                                                               | `Result<(), String>`                |
+| `open_update_guide`       | none                                                    | macOS `open` on the Colima update guide                                                                                                              | `Result<(), String>`                |
 
-The Colima commands are `async` and hand blocking process work to
-`tauri::async_runtime::spawn_blocking`, so the Tauri event loop is not blocked
-while Colima runs. Start and stop stream stdout/stderr lines through
-`colima-operation-output` events (`{ action, stream, line }`) and emit
-`colima-operation-started` / `colima-operation-finished` with `{ action,
-profile }` (finished also has `success`). `set_selected_profile` and the guide
-openers are synchronous.
+The six Colima operation commands are `async`, hand blocking process work to
+`tauri::async_runtime::spawn_blocking`, and share `run_guarded_operation`. It
+holds the global `OperationState` guard while preconditions and the child run,
+so a second operation is rejected. An action that passes its preconditions
+streams stdout/stderr lines through `colima-operation-output` events with
+`{ action, stream, line }` payloads, and emits `colima-operation-started` /
+`colima-operation-finished` with `{ action, profile }` (finished also has
+`success`). `set_selected_profile` and the guide openers are synchronous.
 
 ### Profile selection
 
@@ -207,8 +235,9 @@ the first-run onboarding state.
 The selected profile is persisted in the app config directory
 (`selected-profile`), loaded during setup, and shared by the window and tray.
 If a stored name no longer exists, selection falls back to `default` and then
-to the first profile. Every status, start, stop, and tray action uses the
-selected profile unless the window supplies an explicit `profile`.
+to the first profile. Every status, start, stop, restart, update, prune, delete,
+and tray action uses the selected profile unless the window supplies an
+explicit `profile`.
 
 ### Status flow
 
@@ -217,20 +246,21 @@ selected profile unless the window supplies an explicit `profile`.
 2. A zero exit status means the instance is running. The JSON is deserialized
    into `ColimaStatusJson`; `runtime` becomes `container_runtime`, and top-level
    `cpu`, `memory`, and `disk` become the resource fields. Memory and disk are
-   byte counts and are formatted for display (for example, `2 GB`).
+   byte counts and are formatted for display (for example, `2 GB`). The optional
+   top-level `kubernetes` boolean is carried through as `kubernetes`.
 3. A non-zero exit is treated as a stopped instance only when stdout or stderr
    contains the known `is not running` message. The command then returns
    `ColimaStatus { active: false, ... }`.
 4. Any other failure, invalid JSON, or missing status JSON is returned as an
    error and presented as an unavailable state in the UI. Status failures use
    the shared failure formatter, so they include the exit code (when available)
-   and labeled stdout/stderr. Missing or zero optional resource fields remain
-   `None` and render as `—`.
+   and labeled stdout/stderr. Missing optional fields (including `kubernetes`)
+   and zero resource fields remain `None` and render as `—`.
 
 The serialized Rust field names are already snake_case, which is why the
 frontend uses the same names. See [Data shapes](#data-shapes).
 
-### Start and stop flow
+### Start, stop, and lifecycle flows
 
 `colima_start` accepts an optional `ColimaStartArgs`:
 
@@ -247,10 +277,25 @@ frontend uses the same names. See [Data shapes](#data-shapes).
 `build_start_flags` trims strings, drops empty values, and validates before
 spawning: CPU 1–64, memory greater than 0 and at most 512 GB, disk 1–8192 GB,
 arch one of `aarch64` or `x86_64`, runtime one of `docker`, `containerd`, or
-`incus`, and mount type one of `sshfs`, `9p`, or `virtiofs`. `colima_stop`
-accepts only an optional `profile`, passed as `--profile`. Both operations use
-the timeout-aware `run_operation_command` and share the `OperationState`
-guard; a second concurrent operation is rejected.
+`incus`, and mount type one of `sshfs`, `9p`, or `virtiofs`.
+
+`colima_stop` accepts an optional `ColimaStopArgs` (`profile`, `force`), passes
+`--profile` when supplied, and appends `--force` only when `force` is `true`.
+`colima_restart`, `colima_update`, and `colima_prune` accept an optional
+`ColimaLifecycleArgs` (`profile`). `colima_delete` accepts `ColimaDeleteArgs`
+(`profile`, `confirm_name`). `build_lifecycle_flags` passes `--force` for prune
+and delete and omits it for restart and update.
+
+Delete first requires `confirm_name` (trimmed) to exactly match the resolved
+profile name; a mismatch returns an error before the runner starts. Under the
+operation lock it then re-checks the profile's status and refuses to delete an
+active profile. The UI also disables Restart and Update unless the profile is
+running, disables Delete while it is running, and enables Prune once status is
+known regardless of running state. These running-state restrictions are UI
+gating; delete confirmation and the stopped-state check are repeated in Rust.
+All six operations use the timeout-aware `run_operation_command` through
+`run_guarded_operation` and share the `OperationState` guard, so a second
+operation is rejected.
 
 `run_operation_command` reads stdout and stderr line by line on reader threads,
 emits each non-empty line as a `colima-operation-output` event, and keeps the
@@ -260,13 +305,17 @@ returns `Colima <action> failed with exit code N.` plus trimmed, labeled
 contains the exit status. An operation that exceeds 30 minutes is killed and
 returns a timeout message with whatever partial output was captured.
 `cancel_colima_operation` sets the shared flag checked by the runner; it kills
-the child and returns a cancellation warning that the VM may be incomplete.
-Start and stop also emit started/finished events carrying action and profile.
+the child and returns a cancellation warning. The Activity panel maps each
+action to its own warning (`cancellationWarning`) and phase (`operationPhase`),
+including deleting a partially deleted profile or pruning partially removed
+caches. Started/finished events carry the action and profile for each operation
+that runs.
 
 Both the window and tray operate on the selected profile. Start options can
 change CPU, memory, disk, architecture, runtime, and mount type for that
-profile; `colima_start` falls back to the selected profile when `profile` is
-omitted. Stop also uses the selected profile.
+profile. Start, stop, restart, update, prune, and delete fall back to the
+selected profile when `profile` is omitted. Lifecycle actions are window-only;
+the tray remains a Start/Stop toggle.
 
 ### Colima executable resolution
 
@@ -287,13 +336,14 @@ state, and return platform/app version plus path-source metadata.
 
 Rust `ColimaStatus` is serialized with Serde's default field names:
 
-| Field               | Rust type        | TypeScript type  | Meaning                              |
-| ------------------- | ---------------- | ---------------- | ------------------------------------ |
-| `active`            | `bool`           | `boolean`        | VM is reported running.              |
-| `container_runtime` | `Option<String>` | `string \| null` | Runtime from config, when available. |
-| `cpu`               | `Option<usize>`  | `number \| null` | Allocated CPUs, when available.      |
-| `memory`            | `Option<String>` | `string \| null` | Formatted memory value, e.g. `4 GB`. |
-| `disk`              | `Option<String>` | `string \| null` | Formatted disk value, e.g. `100 GB`. |
+| Field               | Rust type        | TypeScript type   | Meaning                              |
+| ------------------- | ---------------- | ----------------- | ------------------------------------ |
+| `active`            | `bool`           | `boolean`         | VM is reported running.              |
+| `container_runtime` | `Option<String>` | `string \| null`  | Runtime from config, when available. |
+| `cpu`               | `Option<usize>`  | `number \| null`  | Allocated CPUs, when available.      |
+| `memory`            | `Option<String>` | `string \| null`  | Formatted memory value, e.g. `4 GB`. |
+| `disk`              | `Option<String>` | `string \| null`  | Formatted disk value, e.g. `100 GB`. |
+| `kubernetes`        | `Option<bool>`   | `boolean \| null` | Kubernetes enabled, when reported.   |
 
 The TypeScript interface in `src/lib/colima.ts` is hand-written. When changing
 the Rust struct, change the TS interface and every field use in the same edit.
@@ -302,7 +352,7 @@ Both sides are checked against the shared
 key-contract test consume the same fixture. All command failures are plain
 strings, now formatted with exit code and labeled stdout/stderr by
 `format_command_failure`/`format_command_timeout`; they are not structured
-error objects.
+error objects. The shared status fixture includes `kubernetes: false`.
 
 `ColimaProfile` is the serialized shape of one `colima list --json` row
 (`name`, `status`, `active`, `arch`, `cpu`, `memory`, `disk`,
@@ -327,12 +377,16 @@ Colima version/error, optional default-profile summary, and selected profile.
   makes the window refresh. Tray failures set a failure label, show the main
   window, and emit `colima-error` so the window can display the persistent
   action error.
+- Lifecycle actions (restart, update, prune, delete) are invoked only from the
+  window. They use the same guarded runner, status-changed event, activity log,
+  cancellation, and timeout as start/stop.
 - The window refreshes status on mount, manual refresh, focus/visibility,
   every 10 seconds while visible, after every action, and on
   `colima-status-changed`; operation started/finished events also trigger a
   refresh when a local action is not already managing the cycle.
-- Start/stop output is streamed through `colima-operation-output`; the window
-  activity log is capped at 400 lines and can be copied for a failure report.
+- All operation output is streamed through `colima-operation-output`; the
+  window activity log is capped at 400 lines and can be copied for a failure
+  report.
 - Selecting a profile updates the tray immediately. The selected profile
   survives restarts via the `selected-profile` file.
 
@@ -340,8 +394,13 @@ Colima version/error, optional default-profile summary, and selected profile.
 
 - **No shell interpolation.** Colima is invoked via `std::process::Command`
   with separate arguments.
+- **Explicit destructive confirmation.** Stop and every lifecycle action open a
+  confirmation modal. Delete also requires typing the exact profile name; the
+  Rust command re-validates it and re-checks that the profile is stopped while
+  holding the operation lock. The UI keeps invalid-state actions disabled.
 - **Minimal Tauri capability.** `src-tauri/capabilities/default.json` applies
-  only `core:default` to the `main` window.
+  only `core:default` to the `main` window. Lifecycle actions reuse the
+  existing Tauri invoke surface and add no new permissions.
 - **Restrictive CSP.** `src-tauri/tauri.conf.json` sets `default-src 'self'`,
   script/style self-only, and `img-src`/`font-src` self plus `data:`.
 - **No network or plugin surface** is used by the frontend beyond Tauri's
@@ -365,9 +424,12 @@ Colima version/error, optional default-profile summary, and selected profile.
 These are facts about the code at this snapshot, useful when reading or
 changing it:
 
-- The dashboard, status calls, start/stop, and tray toggle operate on the
-  selected profile. Selection persists in the app config directory.
+- The dashboard, status calls, start/stop, restart/update/prune/delete, and tray
+  toggle operate on the selected profile. Selection persists in the app config
+  directory.
 - Status details are read from `colima status --json` (see the flow above).
+- `ColimaStatus.kubernetes` and the profile-list `kubernetes` flag feed the
+  Kubernetes warnings shown by the Stop and Restart dialogs.
 - Status is fetched on mount, on manual refresh, on focus/visibility, every
   10 seconds while visible, after actions, and on backend events. A failed
   refresh after prior data shows a Stale badge and the last known state.
@@ -379,9 +441,16 @@ changing it:
   profiles and disk growth is validated.
 - `Health and diagnostics` shows executable/path source, version, default
   profile, platform, and app version, with Re-check and Copy diagnostics.
-- `Activity` shows phase, elapsed time, a live log tail, and a warned cancel
-  action. A first-run or no-profile state shows a create-profile prompt.
-- Shared state guards reject overlapping operations, and stale status requests
+- `Activity` shows an action-specific phase, elapsed time, a live log tail, and
+  a warned cancel action. A first-run or no-profile state shows a
+  create-profile prompt.
+- `LifecycleActions` gates action availability and `LifecycleDialog` supplies
+  the accessible confirmation UI: Kubernetes and force-stop warnings, typed
+  delete confirmation, focus trap/restoration, Escape to close, and
+  busy-disabled controls. Dialogs close after the action result so failures
+  surface in the existing alert.
+- Shared `OperationState` guards reject overlapping operations, the hook's
+  `actionInFlight` ref prevents a second UI action, and stale status requests
   are ignored by a request counter.
 
 For file-level responsibilities and placement rules see

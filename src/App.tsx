@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useColima } from './hooks/useColima';
 import { ActivityPanel } from './components/ActivityPanel';
 import { HealthPanel } from './components/HealthPanel';
+import { LifecycleActions } from './components/LifecycleActions';
+import { LifecycleDialog, type LifecycleAction, type LifecycleChoice } from './components/LifecycleDialog';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { StartOptionsFields } from './components/StartOptionsFields';
 import {
@@ -112,6 +114,7 @@ function App() {
   const [newProfileOptions, setNewProfileOptions] = useState<StartOptions>(EMPTY_START_OPTIONS);
   const [newProfileOpen, setNewProfileOpen] = useState(false);
   const [showWelcome, setShowWelcome] = useState(() => !onboardingDismissed());
+  const [dialogAction, setDialogAction] = useState<LifecycleAction | null>(null);
   const loadedOptionsFor = useRef<string | null>(null);
 
   const profileInfo = profiles.find((profile) => profile.name === selectedProfile) ?? null;
@@ -175,8 +178,28 @@ function App() {
     }
   };
 
-  const handleStop = () => {
-    void runAction('stop', { profile: selectedProfile });
+  const openLifecycleDialog = (action: LifecycleAction) => {
+    if (busy) return;
+    setDialogAction(action);
+  };
+
+  const closeLifecycleDialog = () => setDialogAction(null);
+
+  const confirmLifecycleAction = async ({ force, confirmName }: LifecycleChoice): Promise<boolean> => {
+    switch (dialogAction) {
+      case 'stop':
+        return await runAction('stop', { profile: selectedProfile, force });
+      case 'restart':
+        return await runAction('restart', { profile: selectedProfile });
+      case 'update':
+        return await runAction('update', { profile: selectedProfile });
+      case 'prune':
+        return await runAction('prune', { profile: selectedProfile });
+      case 'delete':
+        return await runAction('delete', { profile: selectedProfile, confirm_name: confirmName });
+      default:
+        return false;
+    }
   };
 
   const handleCreateProfile = async () => {
@@ -254,6 +277,7 @@ function App() {
   const statusLabel = unavailable ? 'Unavailable' : status?.active ? 'Running' : 'Stopped';
   const statusDotClass = unavailable ? 'unavailable' : status?.active ? 'active' : 'inactive';
   const noProfiles = statusState.kind === 'ready' && profiles.length === 0;
+  const kubernetesEnabled = status?.kubernetes === true || profileInfo?.kubernetes === true;
 
   return (
     <main className="app">
@@ -412,9 +436,10 @@ function App() {
                     {status?.active && (
                       <button
                         className={`btn btn-stop ${stopping ? 'btn-loading' : ''}`}
-                        onClick={handleStop}
+                        onClick={() => openLifecycleDialog('stop')}
                         disabled={busy}
                         aria-busy={stopping}
+                        aria-haspopup="dialog"
                       >
                         {stopping ? (
                           <>
@@ -531,6 +556,16 @@ function App() {
                 )}
               </div>
             )}
+
+            {profiles.length > 0 && (
+              <LifecycleActions
+                profile={selectedProfile}
+                running={status?.active === true}
+                statusKnown={status !== null}
+                busy={busy}
+                onAction={openLifecycleDialog}
+              />
+            )}
           </>
         )}
 
@@ -566,6 +601,19 @@ function App() {
           )}
         </footer>
       </div>
+
+      {dialogAction && (
+        <LifecycleDialog
+          key={`${dialogAction}:${selectedProfile}`}
+          action={dialogAction}
+          profile={selectedProfile}
+          running={status?.active === true}
+          kubernetesEnabled={kubernetesEnabled}
+          busy={busy}
+          onClose={closeLifecycleDialog}
+          onConfirm={confirmLifecycleAction}
+        />
+      )}
     </main>
   );
 }

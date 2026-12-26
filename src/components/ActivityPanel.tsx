@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { operationPhase, type Operation } from '../lib/colima';
+import { cancellationWarning, operationPhase, type Operation } from '../lib/colima';
 
 interface ActivityPanelProps {
   operation: Operation | null;
@@ -67,13 +67,7 @@ export function ActivityPanel({
         )}
       </div>
 
-      {operation && (
-        <p className="cancel-warning">
-          {operation === 'start'
-            ? 'Cancelling a start can leave an incomplete VM. You may need to clean it up with colima delete.'
-            : 'Cancelling a stop may leave the VM in an uncertain state.'}
-        </p>
-      )}
+      {operation && <p className="cancel-warning">{cancellationWarning(operation)}</p>}
     </details>
   );
 }

@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-26, based on `main` @ `f9af90d`.
+**Snapshot:** 2026-12-26, based on `main` @ `5a49c3a`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -19,8 +19,8 @@ Manager. Commands use **pnpm**; do not substitute npm or yarn.
   GUI cannot find it.
 - Optional: Docker, for the containerized CI check and release tooling.
 
-The UI can launch without Colima installed, but status/start/stop will report
-that the CLI is unavailable.
+The UI can launch without Colima installed, but status and lifecycle actions
+will report that the CLI is unavailable.
 
 ## First-time setup
 
@@ -152,17 +152,23 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
+- The suites contain 29 Rust tests and 52 Vitest tests (38 in
+  `src/App.test.tsx`, 14 in `src/lib/colima.test.ts`).
 - Rust unit tests in `src-tauri/src/lib.rs` cover status JSON parsing and
-  formatting, profile-list parsing, error classification, start-argument
-  validation, failure/timeout/cancellation messages, the operation guard,
-  subprocess stream capture, timeout/cancel handling, and shared fixtures. Run
-  them with
+  formatting (including the optional `kubernetes` flag), profile-list parsing,
+  error classification, start-argument validation, stop/lifecycle flag
+  builders, delete-confirmation validation, operation action names,
+  failure/timeout/cancellation messages, the operation guard, subprocess stream
+  capture, timeout/cancel handling, and shared fixtures. Run them with
   `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
 - Frontend tests use Vitest and React Testing Library:
   `src/App.test.tsx` covers profiles, new-profile flow, selected status,
   auto-refresh/stale states, tray errors, onboarding, start options/presets,
-  diagnostics, cancellation, live regions, and the activity log;
-  `src/lib/colima.test.ts` covers helpers and the type-key contract.
+  diagnostics, cancellation, live regions, the activity log, lifecycle
+  confirmation dialogs, availability rules, Kubernetes/force-stop warnings,
+  typed delete confirmation, and busy-disabled controls;
+  `src/lib/colima.test.ts` covers helpers, lifecycle argument contracts,
+  cancellation warnings, and the type-key contract.
   `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
   matchers. Run `pnpm test` or `pnpm test:watch`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
@@ -192,25 +198,41 @@ When changing runtime behaviour, verify in `pnpm tauri dev`:
 5. Start options are prefilled from the selected profile; presets, remembered
    values, command preview, disk-growth validation, and fixed arch/runtime
    behavior are visible.
-6. Start and Stop keep controls disabled until the post-action refresh
-   completes. Activity shows phase, elapsed time, log tail, Copy log, and a
-   warned Cancel operation.
-7. A failure is persistent/dismissible with exit/stream detail; a failed
-   refresh marks prior data Stale; a missing CLI or bad COLIMA_PATH shows a
-   dedicated setup panel.
-8. Health and diagnostics shows path/source, version, default profile,
-   platform, Re-check, Copy diagnostics, and install/update links.
-9. Window focus, visibility, the 10-second poll, and tray actions keep the
-   window and tray in sync; tray failures bring the window forward with the
-   error.
-10. Closing the window hides it; the tray remains available.
-11. Light and dark appearances remain readable; a narrow window does not
+6. Start, Stop, and lifecycle controls stay disabled until the post-action
+   refresh completes. Activity shows the action-specific phase, elapsed time,
+   log tail, Copy log, and a warned Cancel operation.
+7. Stop opens a confirmation dialog; the running-container warning is shown,
+   Kubernetes is called out when either status or the profile reports it, and
+   the Force stop checkbox shows its warning. Cancel or Escape closes without
+   starting an operation; confirming passes the selected profile and `force`
+   only when checked.
+8. Restart and Update are enabled only while the selected profile is running;
+   Prune is available whether it is running or stopped; Delete is disabled
+   while running. Every action button and dialog control is disabled while an
+   operation is in flight.
+9. Restart, Update runtime, and Prune caches confirm for the selected profile
+   and invoke `colima_restart`, `colima_update`, or `colima_prune`. Delete
+   explains that all profile containers, data, and settings are permanently
+   removed, enables only after the exact profile name is typed, and invokes
+   `colima_delete` with `confirm_name`; a mismatch is rejected by the backend.
+   Dialogs close after the action result.
+10. A failure is persistent/dismissible with exit/stream detail; a failed
+    refresh marks prior data Stale; a missing CLI or bad COLIMA_PATH shows a
+    dedicated setup panel.
+11. Health and diagnostics shows path/source, version, default profile,
+    platform, Re-check, Copy diagnostics, and install/update links.
+12. Window focus, visibility, the 10-second poll, and tray actions keep the
+    window and tray in sync; tray failures bring the window forward with the
+    error.
+13. Closing the window hides it; the tray remains available.
+14. Light and dark appearances remain readable; a narrow window does not
     overflow, and reduced-motion preferences disable the animations.
 
-`colima start`, `colima stop`, and related actions change local VM state and can
-take minutes. Do not run them as part of an automated or casual test unless
-that action is intended; prefer testing when the VM is already in the needed
-state, or ask the user.
+`colima start`, `colima stop`, `restart`, `update`, `prune`, and `delete`
+change local VM state (delete removes the profile's containers, data, and
+settings) and can take minutes. Do not run them as part of an automated or
+casual test unless that action is intended; prefer a disposable profile or ask
+the user.
 
 ## Release and build output
 

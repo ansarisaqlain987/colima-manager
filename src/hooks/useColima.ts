@@ -5,10 +5,9 @@ import {
   type ColimaDiagnostics,
   type ColimaProfile,
   type ColimaProfileList,
-  type ColimaStartArgs,
   type ColimaStatus,
-  type ColimaStopArgs,
   type Operation,
+  type OperationArgsMap,
   type OperationOutputEvent,
   type StatusState,
   errorMessage,
@@ -17,6 +16,16 @@ import {
 
 export const STATUS_REFRESH_INTERVAL_MS = 10_000;
 const MAX_OPERATION_LOG_LINES = 400;
+const OPERATION_COMMANDS: Record<Operation, string> = {
+  start: 'colima_start',
+  stop: 'colima_stop',
+  restart: 'colima_restart',
+  update: 'colima_update',
+  prune: 'colima_prune',
+  delete: 'colima_delete',
+};
+
+type RunAction = <Action extends Operation>(_action: Action, _args?: OperationArgsMap[Action]) => Promise<boolean>;
 
 export function useColima() {
   const [statusState, setStatusState] = useState<StatusState>({ kind: 'loading' });
@@ -59,6 +68,7 @@ export function useColima() {
             cpu: null,
             memory: null,
             disk: null,
+            kubernetes: null,
           },
           stale: false,
           error: null,
@@ -134,8 +144,8 @@ export function useColima() {
     [operation, selectedProfile, refreshStatus, refreshDiagnostics],
   );
 
-  const runAction = useCallback(
-    async (action: Operation, args?: ColimaStartArgs | ColimaStopArgs): Promise<boolean> => {
+  const runAction = useCallback<RunAction>(
+    async (action, args) => {
       if (actionInFlight.current) return false;
 
       actionInFlight.current = true;
@@ -148,13 +158,8 @@ export function useColima() {
 
       let succeeded = false;
       try {
-        if (action === 'start') {
-          if (args) await invoke('colima_start', { args });
-          else await invoke('colima_start');
-        } else {
-          if (args) await invoke('colima_stop', { args });
-          else await invoke('colima_stop');
-        }
+        if (args === undefined) await invoke(OPERATION_COMMANDS[action]);
+        else await invoke(OPERATION_COMMANDS[action], { args });
         succeeded = true;
       } catch (error) {
         setActionError(errorMessage(error));
