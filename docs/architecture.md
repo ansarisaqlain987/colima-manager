@@ -1,6 +1,6 @@
 # Architecture
 
-**Snapshot:** 2026-12-26, based on `main` @ `865598d`.
+**Snapshot:** 2026-12-26, based on `main` @ `f2cd46d`.
 
 This document describes how the application is wired at this snapshot. Update
 it whenever a command, data flow, lifecycle rule, or security boundary changes.
@@ -16,23 +16,29 @@ Colima Manager has three layers:
 | Colima CLI | external `colima` executable | Owns the VM and container runtime; the Rust host only invokes it as a child process. |
 
 There is no HTTP API, database, or remote service. Application state lives in
-React state, app config files (`selected-profile`, `settings.json`, the
-first-run marker), and the Colima CLI's own state.
+React state, webview `localStorage` (per-profile start-option drafts and
+onboarding), app config files (`selected-profile`, `settings.json`, the
+first-run marker), Colima's per-profile `colima.yaml`, and the Colima CLI's own
+state.
 
 ```text
 React UI (App.tsx, useColima hook, MacosSettingsPanel)
    │  invoke("get_colima_status")
+   │  invoke("get_kubernetes_info")
    │  invoke("colima_start" | "colima_stop" | "colima_restart")
    │  invoke("colima_update" | "colima_prune" | "colima_delete")
    │  invoke("get_macos_settings" | "set_launch_at_login" | "set_open_window_at_launch")
+   │  invoke("open_kubernetes_guide" | "open_k3s_requirements")
    ▼
-Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs, settings store in settings.rs)
-   │  spawn_blocking(Command::new(resolved colima))
+Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs, settings store in settings.rs,
+   read-only Kubernetes config/file checks in kubernetes.rs)
+   │  spawn_blocking(Command::new(resolved colima)) / read-only config + PATH checks
    ▼
 colima status --json / colima <start|stop|restart|update|prune|delete>
+colima.yaml kubernetes.* / KUBECONFIG / PATH kubectl lookup
    │  stdout + stderr
    ▼
-Rust structs / Result<_, String> ──► React status state / action error banner / macOS settings panel
+Rust structs / Result<_, String> ──► React status state / Kubernetes info / action error banner / macOS settings panel
 colima-operation-output events ──► React activity log
 guarded operation result ──► notification when the window is hidden or minimized
 ```
@@ -92,13 +98,15 @@ icon is the entry point.
   health panel, macOS settings panel, onboarding, and error banner.
 - [`src/components/`](../src/components/) contains `ProfileSwitcher`,
   `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `LifecycleActions`,
-  `LifecycleDialog`, and `MacosSettingsPanel`.
+  `LifecycleDialog`, `MacosSettingsPanel`, `KubernetesPanel`, and
+  `KubernetesFailureGuidance`.
 - [`src/hooks/useColima.ts`](../src/hooks/useColima.ts) owns the status/action
   state machine, profile and diagnostics state, Tauri calls, polling,
   cancellation, and event listeners.
 - [`src/lib/colima.ts`](../src/lib/colima.ts) holds shared TypeScript types and
   pure helpers for start forms, operation phases/cancellation warnings,
-  diagnostics, and redaction.
+  diagnostics, redaction, Kubernetes preference/runtime normalization, and
+  Kubernetes failure classification.
 - [`src/App.css`](../src/App.css) contains all styling, including a
   `prefers-color-scheme: dark` variant.
 - [`index.html`](../index.html) provides the root element and page title.
@@ -153,8 +161,9 @@ started/finished events (refresh when no local action is in flight).
   action-error alert with a Dismiss button, profile cards, and selected-profile
   content.
 - **Profiles** renders radio-style cards with name, status, arch, CPUs, memory,
-  disk, runtime, and Kubernetes (when reported). A **New profile** action opens
-  the shared start-options form with a profile-name field.
+  disk, runtime, and Kubernetes `on`/`off`/`unknown` state from the
+  config-enriched profile list. A **New profile** action opens the shared
+  start-options form with a profile-name field.
 - An empty profile list is an onboarding state, not a stopped VM: it shows a
   create-profile prompt and no Start button.
 - When Colima is missing or `COLIMA_PATH` is invalid, the normal dashboard is
@@ -169,9 +178,32 @@ started/finished events (refresh when no local action is in flight).
   architecture, runtime, and mount type. Fields are prefilled from the profile
   list; presets (Lean/Balanced/Heavy), a current-config line, a per-profile
   remembered form, and a command preview are included. Architecture/runtime
-  are fixed for existing profiles; disk is guarded against shrinking.
+  are fixed for existing profiles; disk is guarded against shrinking. Kubernetes
+  is not an accordion field; its per-profile preference is controlled by the
+  Kubernetes panel.
 - `statusState.kind === 'unavailable'`: status says **Unavailable**, Start/Stop
   are not shown, and the card shows the error detail with a **Retry** button.
+- When at least one profile exists, the selected profile's **Kubernetes** panel
+  shows live state (from `status.kubernetes`) and next-start state (from
+  `get_kubernetes_info` and the local preference) separately, including
+  **Unknown** and mismatch notes. Its **Kubernetes for next start** switch is
+  the primary tri-state control (`inherit`/`enable`/`disable`); it is disabled
+  while running, while another operation is busy, when status is unavailable,
+  or when the reported runtime is not docker/containerd. A running profile
+  explains that it must be stopped to change the setting. The panel notes extra
+  CPU/memory needs; when the next start is enabled or Kubernetes is live it
+  shows copyable context name and kubeconfig path, version, port, and a
+  kubeconfig-not-created note. It also warns about missing `kubectl` (with
+  `brew install kubectl`), has its own loading/error/**Retry** state for
+  `get_kubernetes_info`, and opens the Colima Kubernetes guide and k3s
+  requirements through Tauri commands.
+- Kubernetes failures in the persistent action error (including captured
+  stdout/stderr detail) are classified by `classifyKubernetesFailure` only when
+  the text has Kubernetes context; the **Kubernetes start troubleshooting**
+  region shows port, memory, missing-`kubectl`, or generic guidance with
+  documentation buttons. Dismissing the error or starting the next action
+  clears the guidance; stale operation-log lines and unrelated errors do not
+  show it.
 - When at least one profile exists, a **Lifecycle actions** card offers
   **Restart**, **Update runtime**, **Prune caches**, and **Delete profile**.
   Restart and Update are disabled unless the selected profile is running, Prune
@@ -188,14 +220,14 @@ started/finished events (refresh when no local action is in flight).
   disabled **Cancelling...** state after the request; that control uses the same
   `cancelOperation` hook state as the Activity panel. Stop and Restart explain
   that running containers and Kubernetes workloads are interrupted and show a
-  Kubernetes warning when either status or the profile list reports Kubernetes
-  enabled. Stop also offers a **Force stop** checkbox with a warning that
-  graceful shutdown is skipped and containers or filesystems may be left
-  inconsistent. Prune explains that it clears the shared Colima cache used by
-  all profiles. Delete explains that all containers, runtime data, and settings
-  for this profile are permanently removed and requires typing the exact
-  profile name. Dialogs close after the action result, leaving failures in the
-  existing alert.
+  Kubernetes warning when either live status or the config-enriched profile
+  list reports Kubernetes enabled. Stop also offers a **Force stop** checkbox
+  with a warning that graceful shutdown is skipped and containers or filesystems
+  may be left inconsistent. Prune explains that it clears the shared Colima
+  cache used by all profiles. Delete explains that all containers, runtime
+  data, and settings for this profile are permanently removed and requires
+  typing the exact profile name. Dialogs close after the action result, leaving
+  failures in the existing alert.
 - A single refresh icon sits in the card header and is disabled while an
   operation runs. The footer shows the last-checked time and "Updating..."
   while refreshing; a stale status gets a **Stale** badge and error detail.
@@ -228,11 +260,14 @@ spawns processes, opens sockets, or reads files itself.
 
 [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) defines the commands and
 registers them with `tauri::generate_handler![...]`. Pure CLI helpers and their
-data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs).
+data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs). Read-only
+Kubernetes config, kubeconfig, and PATH inspection lives in
+[`src-tauri/src/kubernetes.rs`](../src-tauri/src/kubernetes.rs).
 
 | Command                     | Arguments                                               | What it runs                                                                                                                                                | Returns                             |
 | --------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | `get_colima_status`         | optional `profile`                                      | `colima --profile <name> status --json`                                                                                                                     | `Result<ColimaStatus, String>`      |
+| `get_kubernetes_info`       | optional `profile`                                      | Read-only profile config, kubeconfig metadata, and `kubectl` PATH lookup; does not run Colima or `kubectl`                                                  | `Result<KubernetesInfo, String>`    |
 | `list_colima_profiles`      | none                                                    | `colima list --json`                                                                                                                                        | `Result<ColimaProfileList, String>` |
 | `set_selected_profile`      | `profile`                                               | Persists the selection and updates tray state                                                                                                               | `Result<(), String>`                |
 | `cancel_colima_operation`   | none                                                    | Sets the cancellation flag on a running action                                                                                                              | `bool`                              |
@@ -245,6 +280,8 @@ data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs).
 | `colima_delete`             | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force --data` | `Result<(), String>`                |
 | `open_install_guide`        | none                                                    | macOS `open` on the Colima install URL                                                                                                                      | `Result<(), String>`                |
 | `open_update_guide`         | none                                                    | macOS `open` on the Colima update guide                                                                                                                     | `Result<(), String>`                |
+| `open_kubernetes_guide`     | none                                                    | macOS `open` on `https://colima.run/docs/runtimes/#kubernetes`                                                                                              | `Result<(), String>`                |
+| `open_k3s_requirements`     | none                                                    | macOS `open` on `https://docs.k3s.io/installation/requirements`                                                                                             | `Result<(), String>`                |
 | `get_macos_settings`        | none                                                    | Reads actual autostart state and the stored startup preference                                                                                              | `Result<MacosSettings, String>`     |
 | `set_launch_at_login`       | `enabled`                                               | Enables/disables login autostart and returns the actual state                                                                                               | `Result<bool, String>`              |
 | `set_open_window_at_launch` | `enabled`                                               | Persists the startup window preference and returns the stored value                                                                                         | `Result<bool, String>`              |
@@ -256,8 +293,10 @@ so a second operation is rejected. An action that passes its preconditions
 streams stdout/stderr lines through `colima-operation-output` events with
 `{ action, stream, line }` payloads, and emits `colima-operation-started` /
 `colima-operation-finished` with `{ action, profile }` (finished also has
-`success`). `set_selected_profile` and the guide openers are synchronous, as
-are the three macOS settings commands.
+`success`). `get_kubernetes_info` is also async and uses `spawn_blocking` for
+its read-only filesystem work, but it does not take the operation guard and
+does not stream operation events. `set_selected_profile` and the four guide
+openers are synchronous, as are the three macOS settings commands.
 
 ### macOS settings and startup
 
@@ -288,7 +327,10 @@ permissions are added.
 `list_colima_profiles` parses both newline-delimited JSON and a JSON array from
 `colima list --json`. Each `ColimaProfile` carries `name`, `status`, `active`,
 `arch`, `cpu`, formatted `memory`/`disk`, optional `container_runtime`, and
-optional `kubernetes`. An empty list is valid (`profiles == []`) and becomes
+`kubernetes`. The upstream `colima list --json` row has no `kubernetes` field:
+after parsing, `load_colima_profiles` fills it from the profile config's
+`kubernetes.enabled`, or sets it to `null` when that config is missing,
+unreadable, or malformed. An empty list is valid (`profiles == []`) and becomes
 the first-run onboarding state.
 
 The selected profile is persisted in the app config directory
@@ -309,34 +351,73 @@ explicit `profile`.
    top-level `kubernetes` boolean is carried through as `kubernetes`.
 3. A non-zero exit is treated as a stopped instance only when stdout or stderr
    contains the known `is not running` message. The command then returns
-   `ColimaStatus { active: false, ... }`.
+   `ColimaStatus { active: false, ... }` with null resource fields and
+   `kubernetes: null`.
 4. Any other failure, invalid JSON, or missing status JSON is returned as an
    error and presented as an unavailable state in the UI. Status failures use
    the shared failure formatter, so they include the exit code (when available)
    and labeled stdout/stderr. Missing optional fields (including `kubernetes`)
-   and zero resource fields remain `None` and render as `—`.
+   and zero resource fields remain `None`; missing resource values render as
+   `—`, while an unknown live Kubernetes state is shown as **Unknown** (or
+   **Not running** for a stopped or false status).
 
 The serialized Rust field names are already snake_case, which is why the
 frontend uses the same names. See [Data shapes](#data-shapes).
+
+### Kubernetes state and the read-only info command
+
+Kubernetes has two separate state sources:
+
+- **Live state:** `ColimaStatus.kubernetes` comes from the optional top-level
+  field in `colima status --json`. It is `true` only while the VM is active and
+  reports Kubernetes running. Stopped statuses are constructed with
+  `kubernetes: null`; an active status can also return `null` when the field is
+  absent. The UI labels `null` as **Unknown** for an active status and **Not
+  running** for a stopped or `false` status.
+- **Saved next-start setting:** `get_kubernetes_info` accepts an optional
+  `profile` (falling back to `SelectedProfile`) and returns `KubernetesInfo`.
+  It is read-only and never invokes `colima` or `kubectl`. It reads
+  `<config-base>/<profile>/colima.yaml` and parses `kubernetes.enabled`,
+  `kubernetes.version`, and `kubernetes.port` (`0` is returned as `null`, i.e.
+  automatic). Missing, unreadable, or malformed configs yield `enabled: null`
+  and a `config_error`; reads are tolerant, so the rest of the info and the UI
+  still render. `load_colima_profiles` uses the same parser to enrich
+  `ColimaProfile.kubernetes` with `kubernetes.enabled`.
+
+The config base follows Colima's precedence: an existing `COLIMA_HOME`, else
+an existing `~/.colima`, else `$XDG_CONFIG_HOME/colima` when set, else
+`~/.colima`. Empty environment values are ignored. The command also reports:
+
+- `context_name`: `colima` for the default, empty, or `colima` profile;
+  otherwise `colima-<name>`, without doubling an existing `colima-` prefix.
+- `kubeconfig_path`: the first non-empty entry in `KUBECONFIG`, otherwise
+  `~/.kube/config`; `kubeconfig_exists` is a path existence check.
+- `kubectl_available`: whether an executable `kubectl` exists in a `PATH`
+  directory. This is a file/permission check only; the binary is never run.
+- `config_path` and `config_error` for the resolved profile config.
 
 ### Start, stop, and lifecycle flows
 
 `colima_start` accepts an optional `ColimaStartArgs`:
 
-| Field               | CLI flag used by the code at this snapshot |
-| ------------------- | ------------------------------------------ |
-| `profile`           | `--profile <value>`                        |
-| `cpu`               | `--cpus <value>`                           |
-| `memory`            | `--memory <value>`                         |
-| `disk`              | `--disk <value>`                           |
-| `arch`              | `--arch <value>`                           |
-| `container_runtime` | `--runtime <value>`                        |
-| `mount_type`        | `--mount-type <value>`                     |
+| Field               | CLI flag used by the code at this snapshot                            |
+| ------------------- | --------------------------------------------------------------------- |
+| `profile`           | `--profile <value>`                                                   |
+| `cpu`               | `--cpus <value>`                                                      |
+| `memory`            | `--memory <value>`                                                    |
+| `disk`              | `--disk <value>`                                                      |
+| `arch`              | `--arch <value>`                                                      |
+| `container_runtime` | `--runtime <value>`                                                   |
+| `mount_type`        | `--mount-type <value>`                                                |
+| `kubernetes`        | true → `--kubernetes`; false → `--kubernetes=false`; `None` → omitted |
 
 `build_start_flags` trims strings, drops empty values, and validates before
 spawning: CPU 1–64, memory greater than 0 and at most 512 GB, disk 1–8192 GB,
 arch one of `aarch64` or `x86_64`, runtime one of `docker`, `containerd`, or
-`incus`, and mount type one of `sshfs`, `9p`, or `virtiofs`.
+`incus`, and mount type one of `sshfs`, `9p`, or `virtiofs`. Kubernetes is an
+optional boolean tri-state: `Some(true)` adds the single token `--kubernetes`,
+`Some(false)` adds the single token `--kubernetes=false`, and `None` omits it.
+There is no `--kubernetes=true` token.
 
 `colima_stop` accepts an optional `ColimaStopArgs` (`profile`, `force`), passes
 `--profile` when supplied, and appends `--force` only when `force` is `true`.
@@ -379,6 +460,20 @@ profile. Start, stop, restart, update, prune, and delete fall back to the
 selected profile when `profile` is omitted. Lifecycle actions are window-only;
 the tray still only starts and stops Colima.
 
+The Kubernetes panel owns a separate per-profile tri-state preference,
+`StartOptions.kubernetes`: `inherit` (the default), `enable`, or `disable`. It
+is initialized from the config-enriched profile (`true` → `enable`, `false` →
+`disable`, `null` → `inherit`) and persisted per profile in `localStorage`.
+Older stored options without the field fall back to that profile-derived
+value instead of becoming `inherit`; an explicitly stored preference remains
+per profile. `parseStartArgs` sends `kubernetes: true` only for `enable`,
+`false` only for `disable`, and omits it for `inherit`, and
+`formatStartCommandPreview` follows the same token rules.
+`normalizeContainerRuntime` strips a trailing `+k3s` (case-insensitively) for
+profile initialization, start args, and support checks; docker and containerd
+support Kubernetes, while an unreported runtime is treated as unknown and
+allows changing the preference with a caution.
+
 ### Colima executable resolution
 
 `inspect_colima_path` produces the serializable `ColimaExecutableInfo` used by
@@ -398,14 +493,14 @@ state, and return platform/app version plus path-source metadata.
 
 Rust `ColimaStatus` is serialized with Serde's default field names:
 
-| Field               | Rust type        | TypeScript type   | Meaning                              |
-| ------------------- | ---------------- | ----------------- | ------------------------------------ |
-| `active`            | `bool`           | `boolean`         | VM is reported running.              |
-| `container_runtime` | `Option<String>` | `string \| null`  | Runtime from config, when available. |
-| `cpu`               | `Option<usize>`  | `number \| null`  | Allocated CPUs, when available.      |
-| `memory`            | `Option<String>` | `string \| null`  | Formatted memory value, e.g. `4 GB`. |
-| `disk`              | `Option<String>` | `string \| null`  | Formatted disk value, e.g. `100 GB`. |
-| `kubernetes`        | `Option<bool>`   | `boolean \| null` | Kubernetes enabled, when reported.   |
+| Field               | Rust type        | TypeScript type   | Meaning                                            |
+| ------------------- | ---------------- | ----------------- | -------------------------------------------------- |
+| `active`            | `bool`           | `boolean`         | VM is reported running.                            |
+| `container_runtime` | `Option<String>` | `string \| null`  | Runtime from config, when available.               |
+| `cpu`               | `Option<usize>`  | `number \| null`  | Allocated CPUs, when available.                    |
+| `memory`            | `Option<String>` | `string \| null`  | Formatted memory value, e.g. `4 GB`.               |
+| `disk`              | `Option<String>` | `string \| null`  | Formatted disk value, e.g. `100 GB`.               |
+| `kubernetes`        | `Option<bool>`   | `boolean \| null` | Live Kubernetes flag; null when absent or stopped. |
 
 The TypeScript interface in `src/lib/colima.ts` is hand-written. When changing
 the Rust struct, change the TS interface and every field use in the same edit.
@@ -418,11 +513,34 @@ error objects. The shared status fixture includes `kubernetes: false`.
 
 `ColimaProfile` is the serialized shape of one `colima list --json` row
 (`name`, `status`, `active`, `arch`, `cpu`, `memory`, `disk`,
-`container_runtime`, `kubernetes`). `ColimaProfileList` adds the resolved
-`selected_profile`; the captured NDJSON fixture is
-`src/fixtures/colima-list.json`. `ColimaDiagnostics` combines app/platform
-versions, `ColimaExecutableInfo` (path, source, COLIMA_PATH value, error),
-Colima version/error, optional default-profile summary, and selected profile.
+`container_runtime`, `kubernetes`). `colima list --json` does not emit
+`kubernetes`; `load_colima_profiles` fills it from the profile config's
+`kubernetes.enabled` and yields `null` when the config is missing, unreadable,
+or malformed. `ColimaProfileList` adds the resolved `selected_profile`; the
+captured NDJSON fixture is `src/fixtures/colima-list.json` and has no
+`kubernetes` field. `ColimaDiagnostics` combines app/platform versions,
+`ColimaExecutableInfo` (path, source, COLIMA_PATH value, error), Colima
+version/error, optional default-profile summary, and selected profile.
+
+`KubernetesInfo` is the serialized result of `get_kubernetes_info`, mirrored by
+the TypeScript interface in `src/lib/colima.ts`:
+
+| Field               | Rust type        | TypeScript type   | Meaning                                                                           |
+| ------------------- | ---------------- | ----------------- | --------------------------------------------------------------------------------- |
+| `profile`           | `String`         | `string`          | Profile whose info was requested.                                                 |
+| `enabled`           | `Option<bool>`   | `boolean \| null` | Saved config `kubernetes.enabled`; `null` when missing, unreadable, or malformed. |
+| `version`           | `Option<String>` | `string \| null`  | Configured Kubernetes version, when present.                                      |
+| `port`              | `Option<u16>`    | `number \| null`  | Configured API port; `null` for absent, `0` (automatic), or out-of-range values.  |
+| `context_name`      | `String`         | `string`          | `colima` for the default/`colima`/empty profile, else `colima-<name>`.            |
+| `kubeconfig_path`   | `String`         | `string`          | First non-empty `KUBECONFIG` entry, else `~/.kube/config`.                        |
+| `kubeconfig_exists` | `bool`           | `boolean`         | Whether that file exists now.                                                     |
+| `kubectl_available` | `bool`           | `boolean`         | Whether an executable `kubectl` was found on `PATH` (no process is started).      |
+| `config_path`       | `String`         | `string`          | Resolved `<config-base>/<profile>/colima.yaml`.                                   |
+| `config_error`      | `Option<String>` | `string \| null`  | Read/parse error for the profile config, when any.                                |
+
+The Kubernetes panel's live tile and the Stop/Restart warnings use
+`ColimaStatus.kubernetes`; the panel's next-start state comes from the
+per-profile preference and `KubernetesInfo.enabled`, not from the live flag.
 
 `MacosSettings` is the serialized shape returned by `get_macos_settings` and is
 mirrored by the TypeScript interface in `src/lib/colima.ts`:
@@ -510,6 +628,11 @@ surface; macOS manages notification permission in System Settings → Notificati
   Tauri commands and events. The Rust host initializes the single-instance,
   autostart, and notification plugins. macOS notification permission is a
   macOS privacy setting managed in System Settings, not a Tauri capability.
+- **Read-only Kubernetes inspection.** `get_kubernetes_info` reads the profile
+  YAML, checks kubeconfig existence, and inspects `PATH` for an executable
+  `kubectl`; it spawns neither `colima` nor `kubectl` and takes no operation
+  guard. The two Kubernetes guide commands pass fixed URL constants to macOS
+  `open`; the frontend still receives no filesystem or process APIs.
 - The window title, size (800×600), `visible:false`, identifier, bundle
   targets, icons, and build hooks live in `src-tauri/tauri.conf.json`.
 
@@ -521,8 +644,10 @@ surface; macOS manages notification permission in System Settings → Notificati
   to show it using the first-run/startup-preference rule.
 - Rust dependencies pin Tauri 2.13.1 plus the Rust-only
   `tauri-plugin-single-instance` 2.5.5, `tauri-plugin-autostart` 2.7.0, and
-  `tauri-plugin-notification` 2.8.1. `@tauri-apps/api` is 2.13.0 and
-  `@tauri-apps/cli` 2.13.1; no JS plugin packages were added.
+  `tauri-plugin-notification` 2.8.1. `serde_yaml_ng` 0.10 parses profile
+  configs, and `tempfile` 3 is a dev-dependency for config tests.
+  `@tauri-apps/api` is 2.13.0 and `@tauri-apps/cli` 2.13.1; no JS plugin
+  packages were added.
 - `vite.config.ts` pins port **1420** with `strictPort: true`, ignores
   `src-tauri/**` in the watcher, and uses port 1421 for HMR when
   `TAURI_DEV_HOST` is set.
@@ -538,8 +663,17 @@ changing it:
   toggle operate on the selected profile. Selection persists in the app config
   directory.
 - Status details are read from `colima status --json` (see the flow above).
-- `ColimaStatus.kubernetes` and the profile-list `kubernetes` flag feed the
-  Kubernetes warnings shown by the Stop and Restart dialogs.
+- `ColimaStatus.kubernetes` (live) and the config-enriched
+  `ColimaProfile.kubernetes` (saved setting) feed the Kubernetes warnings shown
+  by the Stop and Restart dialogs.
+- The selected profile's `KubernetesPanel` displays live and next-start state
+  separately, owns its `get_kubernetes_info` loading/error/retry state, and
+  writes the per-profile tri-state `StartOptions.kubernetes` preference. Stop
+  and Restart combine the live flag with the config-enriched profile setting;
+  the panel's live tile uses `status.kubernetes`, while its config details and
+  toggle default use `get_kubernetes_info` (and the enriched profile list).
+  `KubernetesFailureGuidance` classifies the current action error plus operation
+  log only when it has Kubernetes context.
 - Status is fetched on mount, on manual refresh, on focus/visibility, every
   10 seconds while visible, after actions, and on backend events. A failed
   refresh after prior data shows a Stale badge and the last known state.
@@ -550,9 +684,12 @@ changing it:
   profile/status tooltip and a **Refresh** item, and closing the window hides
   it.
 - Start options are prefilled from the profile list, use per-profile remembered
-  settings, offer Lean/Balanced/Heavy presets, and show a command preview.
-  New profiles use the same form; architecture/runtime are fixed for existing
-  profiles and disk growth is validated.
+  settings, offer Lean/Balanced/Heavy presets, and show a command preview. The
+  Kubernetes preference is a separate per-profile tri-state field in
+  `KubernetesPanel`, not an accordion field, and older stored options without
+  it inherit the config-derived profile value. New profiles use the same form;
+  architecture/runtime are fixed for existing profiles and disk growth is
+  validated.
 - `Health and diagnostics` shows executable/path source, version, default
   profile, platform, and app version, with Re-check and Copy diagnostics.
 - `MacosSettingsPanel` is rendered even when Colima is missing or unavailable

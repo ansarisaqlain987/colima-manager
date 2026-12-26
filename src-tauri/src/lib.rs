@@ -19,6 +19,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt;
 
 mod cli;
+mod kubernetes;
 mod notifications;
 mod settings;
 
@@ -29,6 +30,7 @@ use cli::{
     ColimaExecutableInfo, ColimaLifecycleAction, ColimaLifecycleArgs, ColimaProfile,
     ColimaStartArgs, ColimaStatus, ColimaStopArgs,
 };
+use kubernetes::KubernetesInfo;
 use notifications::{operation_notification, should_notify_for_window_state};
 use settings::{
     should_show_main_window, SettingsStore, FIRST_RUN_MARKER_FILE_NAME, SETTINGS_FILE_NAME,
@@ -274,6 +276,17 @@ async fn get_colima_status(
     get_colima_status_for(profile).await
 }
 
+#[tauri::command]
+async fn get_kubernetes_info(
+    profile: Option<String>,
+    selected: tauri::State<'_, SelectedProfile>,
+) -> Result<KubernetesInfo, String> {
+    let profile = sanitize_string_arg(profile).unwrap_or_else(|| selected.name());
+    tauri::async_runtime::spawn_blocking(move || kubernetes::collect_kubernetes_info(&profile))
+        .await
+        .map_err(|error| format!("Failed to read Kubernetes information: {error}"))
+}
+
 fn load_colima_profiles() -> Result<Vec<ColimaProfile>, String> {
     let output = build_colima_command()?
         .args(["list", "--json"])
@@ -291,7 +304,12 @@ fn load_colima_profiles() -> Result<Vec<ColimaProfile>, String> {
         ));
     }
 
-    parse_profile_list_json(&stdout)
+    let mut profiles = parse_profile_list_json(&stdout)?;
+    kubernetes::enrich_profiles_from_config_base(
+        &mut profiles,
+        &kubernetes::config_base_from_env(),
+    );
+    Ok(profiles)
 }
 
 #[tauri::command]
@@ -1013,23 +1031,35 @@ fn set_open_window_at_launch(enabled: bool, app: AppHandle) -> Result<bool, Stri
 
 const COLIMA_INSTALL_URL: &str = "https://github.com/abiosoft/colima#installation";
 const COLIMA_UPDATE_URL: &str = "https://colima.run/docs/installation/#updating-colima";
+const KUBERNETES_GUIDE_URL: &str = "https://colima.run/docs/runtimes/#kubernetes";
+const K3S_REQUIREMENTS_URL: &str = "https://docs.k3s.io/installation/requirements";
+
+fn open_external_url(url: &str, description: &str) -> Result<(), String> {
+    Command::new("open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open {description}: {error}"))
+}
 
 #[tauri::command]
 fn open_install_guide() -> Result<(), String> {
-    Command::new("open")
-        .arg(COLIMA_INSTALL_URL)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Could not open the Colima installation guide: {error}"))
+    open_external_url(COLIMA_INSTALL_URL, "the Colima installation guide")
 }
 
 #[tauri::command]
 fn open_update_guide() -> Result<(), String> {
-    Command::new("open")
-        .arg(COLIMA_UPDATE_URL)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Could not open the Colima update guide: {error}"))
+    open_external_url(COLIMA_UPDATE_URL, "the Colima update guide")
+}
+
+#[tauri::command]
+fn open_kubernetes_guide() -> Result<(), String> {
+    open_external_url(KUBERNETES_GUIDE_URL, "the Kubernetes guide")
+}
+
+#[tauri::command]
+fn open_k3s_requirements() -> Result<(), String> {
+    open_external_url(K3S_REQUIREMENTS_URL, "the k3s requirements guide")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1214,6 +1244,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_colima_status,
+            get_kubernetes_info,
             list_colima_profiles,
             set_selected_profile,
             cancel_colima_operation,
@@ -1226,6 +1257,8 @@ pub fn run() {
             colima_delete,
             open_install_guide,
             open_update_guide,
+            open_kubernetes_guide,
+            open_k3s_requirements,
             get_macos_settings,
             set_launch_at_login,
             set_open_window_at_launch
@@ -1341,6 +1374,7 @@ mod tests {
             arch: Some("aarch64".to_string()),
             container_runtime: Some("docker".to_string()),
             mount_type: Some("virtiofs".to_string()),
+            kubernetes: None,
         })
         .expect("valid start options should build flags");
 
@@ -1372,6 +1406,39 @@ mod tests {
             build_start_flags(ColimaStartArgs::default()).unwrap(),
             vec!["start"]
         );
+    }
+
+    #[test]
+    fn start_flags_include_kubernetes_only_when_requested() {
+        let with_kubernetes = |kubernetes| {
+            build_start_flags(ColimaStartArgs {
+                kubernetes,
+                ..Default::default()
+            })
+            .expect("valid kubernetes toggle should build flags")
+        };
+
+        assert_eq!(with_kubernetes(Some(true)), vec!["start", "--kubernetes"]);
+        assert_eq!(
+            with_kubernetes(Some(false)),
+            vec!["start", "--kubernetes=false"]
+        );
+        assert_eq!(with_kubernetes(None), vec!["start"]);
+    }
+
+    #[test]
+    fn start_args_deserialize_the_optional_kubernetes_toggle() {
+        let args: ColimaStartArgs =
+            serde_json::from_str("{}").expect("missing fields should use serde defaults");
+        assert_eq!(args.kubernetes, None);
+
+        let args: ColimaStartArgs = serde_json::from_str(r#"{"kubernetes":true}"#)
+            .expect("kubernetes should deserialize from snake_case JSON");
+        assert_eq!(args.kubernetes, Some(true));
+
+        let args: ColimaStartArgs = serde_json::from_str(r#"{"kubernetes":false}"#)
+            .expect("kubernetes should deserialize from snake_case JSON");
+        assert_eq!(args.kubernetes, Some(false));
     }
 
     #[test]

@@ -57,6 +57,7 @@ export interface ColimaStartArgs {
   arch?: string;
   container_runtime?: string;
   mount_type?: string;
+  kubernetes?: boolean;
 }
 
 export interface ColimaStopArgs {
@@ -108,6 +109,25 @@ export interface OperationFinishedEvent {
   success: boolean;
 }
 
+export interface KubernetesInfo {
+  profile: string;
+  /** Saved next-start `kubernetes.enabled`; null when missing, unreadable, or malformed. */
+  enabled: boolean | null;
+  version: string | null;
+  /** Null means the port is automatic/absent. */
+  port: number | null;
+  context_name: string;
+  kubeconfig_path: string;
+  kubeconfig_exists: boolean;
+  kubectl_available: boolean;
+  config_path: string;
+  config_error: string | null;
+}
+
+export type KubernetesPreference = 'inherit' | 'enable' | 'disable';
+
+export type KubernetesFailureKind = 'port' | 'memory' | 'missing_kubectl' | 'generic';
+
 export const ONBOARDING_STORAGE_KEY = 'colima-manager:welcome-dismissed';
 
 export interface StartOptions {
@@ -118,7 +138,10 @@ export interface StartOptions {
   arch: string;
   containerRuntime: string;
   mountType: string;
+  kubernetes: KubernetesPreference;
 }
+
+export type StartOptionField = Exclude<keyof StartOptions, 'kubernetes'>;
 
 export const EMPTY_START_OPTIONS: StartOptions = {
   profile: '',
@@ -128,6 +151,7 @@ export const EMPTY_START_OPTIONS: StartOptions = {
   arch: '',
   containerRuntime: '',
   mountType: '',
+  kubernetes: 'inherit',
 };
 
 export const PROFILE_PRESETS = [
@@ -138,6 +162,22 @@ export const PROFILE_PRESETS = [
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function isKubernetesPreference(value: unknown): value is KubernetesPreference {
+  return value === 'inherit' || value === 'enable' || value === 'disable';
+}
+
+export function normalizeContainerRuntime(runtime: string | null | undefined): string | null {
+  if (!runtime) return null;
+  const normalized = runtime.trim().replace(/\+k3s$/i, '');
+  return normalized.length > 0 ? normalized : null;
+}
+
+export function runtimeSupportsKubernetes(runtime: string | null | undefined): boolean | null {
+  const normalized = normalizeContainerRuntime(runtime);
+  if (normalized === null) return null;
+  return normalized.toLowerCase() === 'docker' || normalized.toLowerCase() === 'containerd';
 }
 
 export function parseStartArgs(options: StartOptions): ColimaStartArgs | null {
@@ -173,6 +213,8 @@ export function parseStartArgs(options: StartOptions): ColimaStartArgs | null {
   if (options.arch) args.arch = options.arch;
   if (options.containerRuntime) args.container_runtime = options.containerRuntime;
   if (options.mountType) args.mount_type = options.mountType;
+  if (options.kubernetes === 'enable') args.kubernetes = true;
+  if (options.kubernetes === 'disable') args.kubernetes = false;
 
   return Object.keys(args).length > 0 ? args : null;
 }
@@ -223,7 +265,8 @@ export function startOptionsFromProfile(profile: ColimaProfile): StartOptions {
     memory: gibInputValue(profile.memory),
     disk: gibInputValue(profile.disk),
     arch: profile.arch ?? '',
-    containerRuntime: profile.container_runtime ?? '',
+    containerRuntime: normalizeContainerRuntime(profile.container_runtime) ?? '',
+    kubernetes: profile.kubernetes === true ? 'enable' : profile.kubernetes === false ? 'disable' : 'inherit',
   };
 }
 
@@ -254,8 +297,61 @@ export function formatStartCommandPreview(args: ColimaStartArgs): string {
   if (args.arch) add('--arch', args.arch);
   if (args.container_runtime) add('--runtime', args.container_runtime);
   if (args.mount_type) add('--mount-type', args.mount_type);
+  if (args.kubernetes === true) pieces.push('--kubernetes');
+  else if (args.kubernetes === false) pieces.push('--kubernetes=false');
 
   return pieces.join(' ');
+}
+
+const KUBERNETES_FAILURE_CONTEXT = /(kubernetes|k3s|kubectl)/i;
+
+const PORT_FAILURE_PATTERNS = [
+  /address already in use/i,
+  /listen tcp[^\n]*\bbind\b/i,
+  /\bport\b[^\n]*(already in use|in use|already allocated|is allocated)/i,
+] as const;
+
+const MEMORY_FAILURE_PATTERNS = [
+  /out of memory/i,
+  /\boom\b/i,
+  /oom[-_ ]?kill/i,
+  /killed process/i,
+  /memory cgroup/i,
+  /cannot allocate memory/i,
+  /insufficient memory/i,
+] as const;
+
+const MISSING_KUBECTL_PATTERNS = [
+  /missing kubectl/i,
+  /kubectl[^\n]*(command not found|not found|not installed|not available|no such file)/i,
+  /(command not found|not found|not installed|no such file)[^\n]*kubectl/i,
+] as const;
+
+const GENERIC_FAILURE_PATTERNS = [
+  /error starting kubernetes/i,
+  /failed to start (kubernetes|k3s)/i,
+  /job for k3s\.service failed/i,
+  /k3s\.service[^\n]*failed/i,
+  /(kubernetes|k3s|kubectl)[\s\S]*(failed|failure|error|unreachable|unavailable|not running|refused|timed out|timeout)/i,
+  /(failed|failure|error|unreachable|unavailable|refused|timed out|timeout)[\s\S]*(kubernetes|k3s|kubectl)/i,
+  /cluster[- ]info/i,
+] as const;
+
+function matchesAny(patterns: readonly RegExp[], text: string): boolean {
+  return patterns.some((pattern) => pattern.test(text));
+}
+
+/**
+ * Classifies Colima/k3s failure output only when it is about Kubernetes.
+ * Unrelated errors return null so the UI does not show Kubernetes guidance.
+ */
+export function classifyKubernetesFailure(text: string): KubernetesFailureKind | null {
+  if (!KUBERNETES_FAILURE_CONTEXT.test(text)) return null;
+  if (matchesAny(PORT_FAILURE_PATTERNS, text)) return 'port';
+  if (matchesAny(MEMORY_FAILURE_PATTERNS, text)) return 'memory';
+  if (matchesAny(MISSING_KUBECTL_PATTERNS, text)) return 'missing_kubectl';
+  if (matchesAny(GENERIC_FAILURE_PATTERNS, text)) return 'generic';
+  return null;
 }
 
 export function operationPhase(action: Operation, log: readonly string[]): string {

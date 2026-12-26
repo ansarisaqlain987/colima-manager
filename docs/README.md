@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-26, based on `main` @ `865598d`.
+**Documentation snapshot:** 2026-12-26, based on `main` @ `f2cd46d`.
 
 ## Read in this order
 
@@ -30,18 +30,19 @@ belongs, and what to run after making a change.
 ## What this repository is
 
 - A **macOS menu-bar desktop app** for managing a local
-  [Colima](https://github.com/colima-dev/colima) VM.
+  [Colima](https://github.com/abiosoft/colima) VM.
 - Built with **Tauri 2**: a React 19 + TypeScript 5.8 + Vite 7 frontend in
   `src/`, and a Rust backend in `src-tauri/`.
-- The frontend invokes profile, diagnostics, operation, guide, and macOS
-  settings commands:
-  `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
-  `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
-  `colima_restart`, `colima_update`, `colima_prune`, `colima_delete`,
-  `open_install_guide`, `open_update_guide`, `get_macos_settings`,
-  `set_launch_at_login`, and `set_open_window_at_launch`. The backend runs the
-  user's `colima` CLI and returns typed status/profile or settings data, or
-  error detail strings.
+- The frontend invokes profile, diagnostics, operation, Kubernetes, guide, and
+  macOS settings commands: `get_colima_status`, `get_kubernetes_info`,
+  `list_colima_profiles`, `set_selected_profile`, `cancel_colima_operation`,
+  `get_diagnostics`, `colima_start`, `colima_stop`, `colima_restart`,
+  `colima_update`, `colima_prune`, `colima_delete`, `open_install_guide`,
+  `open_update_guide`, `open_kubernetes_guide`, `open_k3s_requirements`,
+  `get_macos_settings`, `set_launch_at_login`, and
+  `set_open_window_at_launch`. The backend runs the user's `colima` CLI and
+  returns typed status/profile, Kubernetes, or settings data, or error detail
+  strings.
 - It is an accessory app (`LSUIElement`): it has no Dock icon and lives in the
   menu bar. The first launch always shows its window; later launches show it
   only when **Open window at launch** is enabled (default off). The tray
@@ -64,6 +65,14 @@ belongs, and what to run after making a change.
   Restart surface Kubernetes warnings. Prune clears the shared cache used by
   all profiles, Delete removes container runtime data too, and Stop offers a
   warned force-stop option.
+- The selected profile's **Kubernetes** panel separates live status
+  (`status.kubernetes`) from the saved `kubernetes.enabled` setting used for the
+  next start. Its per-profile tri-state switch chooses inherit, enable, or
+  disable for the next start; it is locked while the profile runs and when the
+  runtime is unsupported. The read-only `get_kubernetes_info` data supplies the
+  context name, kubeconfig path, version, port, and warnings for missing
+  kubeconfig or `kubectl`, with a `kubectl` PATH-existence check and Kubernetes
+  start-failure guidance.
 - Rust and Vitest tests, including a shared Rust↔TypeScript status fixture,
   run through `pnpm verify`. See [development.md](development.md#testing).
 

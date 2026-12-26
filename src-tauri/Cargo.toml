@@ -22,7 +22,11 @@ tauri = { version = "2", features = ["tray-icon"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-notification = "2.8.1"
+
+[dev-dependencies]
+tempfile = "3"

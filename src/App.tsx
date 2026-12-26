@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useColima } from './hooks/useColima';
 import { ActivityPanel } from './components/ActivityPanel';
 import { HealthPanel } from './components/HealthPanel';
+import { KubernetesFailureGuidance } from './components/KubernetesFailureGuidance';
+import { KubernetesPanel } from './components/KubernetesPanel';
 import { LifecycleActions } from './components/LifecycleActions';
 import { LifecycleDialog, type LifecycleAction, type LifecycleChoice } from './components/LifecycleDialog';
 import { MacosSettingsPanel } from './components/MacosSettingsPanel';
@@ -10,16 +13,21 @@ import { StartOptionsFields } from './components/StartOptionsFields';
 import {
   EMPTY_START_OPTIONS,
   ONBOARDING_STORAGE_KEY,
+  classifyKubernetesFailure,
   errorMessage,
   formatDiagnostics,
   formatStartCommandPreview,
   isColimaMissingError,
+  isKubernetesPreference,
+  normalizeContainerRuntime,
   parseGibLabel,
   parseStartArgs,
   startOptionsFromProfile,
   validateProfileName,
   type ColimaProfile,
   type ColimaStartArgs,
+  type KubernetesPreference,
+  type StartOptionField,
   type StartOptions,
 } from './lib/colima';
 import './App.css';
@@ -34,7 +42,7 @@ function onboardingDismissed(): boolean {
   }
 }
 
-function readStoredStartOptions(profile: string): StartOptions | null {
+function readStoredStartOptions(profile: string, kubernetesDefault: KubernetesPreference): StartOptions | null {
   try {
     const raw = localStorage.getItem(`${START_OPTIONS_PREFIX}${profile}`);
     if (!raw) return null;
@@ -45,9 +53,13 @@ function readStoredStartOptions(profile: string): StartOptions | null {
     const source = parsed as Record<string, unknown>;
     const options = { ...EMPTY_START_OPTIONS };
     for (const key of Object.keys(options) as (keyof StartOptions)[]) {
+      if (key === 'kubernetes') continue;
       const value = source[key];
       if (typeof value === 'string') options[key] = value;
     }
+    // Older stored options have no Kubernetes preference. Follow the profile's
+    // saved setting instead of treating the missing field as "inherit".
+    options.kubernetes = isKubernetesPreference(source.kubernetes) ? source.kubernetes : kubernetesDefault;
     options.profile = '';
     return options;
   } catch {
@@ -127,18 +139,27 @@ function App() {
     if (!profileInfo || loadedOptionsFor.current === selectedProfile) return;
     loadedOptionsFor.current = selectedProfile;
 
-    const initial = readStoredStartOptions(selectedProfile) ?? startOptionsFromProfile(profileInfo);
+    const profileDefaults = startOptionsFromProfile(profileInfo);
+    const initial = readStoredStartOptions(selectedProfile, profileDefaults.kubernetes) ?? profileDefaults;
     setStartOptions({
       ...initial,
       arch: profileInfo.arch ?? initial.arch,
-      containerRuntime: profileInfo.container_runtime ?? initial.containerRuntime,
+      containerRuntime: normalizeContainerRuntime(profileInfo.container_runtime) ?? initial.containerRuntime,
       profile: '',
     });
   }, [profileInfo, selectedProfile]);
 
-  const updateStartOption = (field: keyof StartOptions, value: string) => {
+  const updateStartOption = (field: StartOptionField, value: string) => {
     setStartOptions((current) => {
       const next = { ...current, [field]: value };
+      writeStoredStartOptions(selectedProfile, next);
+      return next;
+    });
+  };
+
+  const updateKubernetesPreference = (preference: KubernetesPreference) => {
+    setStartOptions((current) => {
+      const next = { ...current, kubernetes: preference };
       writeStoredStartOptions(selectedProfile, next);
       return next;
     });
@@ -152,7 +173,7 @@ function App() {
     });
   };
 
-  const updateNewProfileOption = (field: keyof StartOptions, value: string) => {
+  const updateNewProfileOption = (field: StartOptionField, value: string) => {
     setNewProfileOptions((current) => ({ ...current, [field]: value }));
   };
 
@@ -259,6 +280,22 @@ function App() {
     }
   };
 
+  const openKubernetesGuide = async () => {
+    try {
+      await invoke('open_kubernetes_guide');
+    } catch (error) {
+      reportActionError(`Could not open the Kubernetes guide: ${errorMessage(error)}`);
+    }
+  };
+
+  const openK3sRequirements = async () => {
+    try {
+      await invoke('open_k3s_requirements');
+    } catch (error) {
+      reportActionError(`Could not open the k3s requirements guide: ${errorMessage(error)}`);
+    }
+  };
+
   if (statusState.kind === 'loading') {
     return (
       <main className="app">
@@ -279,6 +316,9 @@ function App() {
   const statusDotClass = unavailable ? 'unavailable' : status?.active ? 'active' : 'inactive';
   const noProfiles = statusState.kind === 'ready' && profiles.length === 0;
   const kubernetesEnabled = status?.kubernetes === true || profileInfo?.kubernetes === true;
+  // Classify only the current error: it already embeds the failed command's
+  // captured stdout/stderr, so stale operation-log lines cannot retrigger it.
+  const kubernetesFailureKind = actionError ? classifyKubernetesFailure(actionError) : null;
 
   return (
     <main className="app">
@@ -319,6 +359,14 @@ function App() {
               Dismiss
             </button>
           </div>
+        )}
+
+        {kubernetesFailureKind && (
+          <KubernetesFailureGuidance
+            kind={kubernetesFailureKind}
+            onOpenKubernetesGuide={() => void openKubernetesGuide()}
+            onOpenK3sRequirements={() => void openK3sRequirements()}
+          />
         )}
 
         {missingColima ? (
@@ -556,6 +604,20 @@ function App() {
                   </div>
                 )}
               </div>
+            )}
+
+            {profiles.length > 0 && profileInfo && (
+              <KubernetesPanel
+                key={profileInfo.name}
+                profile={profileInfo}
+                status={status}
+                busy={busy}
+                preference={startOptions.kubernetes}
+                onPreferenceChange={updateKubernetesPreference}
+                onReportError={reportActionError}
+                onOpenKubernetesGuide={() => void openKubernetesGuide()}
+                onOpenK3sRequirements={() => void openK3sRequirements()}
+              />
             )}
 
             {profiles.length > 0 && (

@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-26, based on `main` @ `865598d`.
+**Snapshot:** 2026-12-26, based on `main` @ `f2cd46d`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -14,9 +14,13 @@ Manager. Commands use **pnpm**; do not substitute npm or yarn.
 - [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/). The repository
   pins pnpm 11.8.0 in `package.json`'s `packageManager` field; the CI image
   uses Node 24.
-- [Colima](https://github.com/colima-dev/colima#installation) installed and on
+- [Colima](https://github.com/abiosoft/colima#installation) installed and on
   `PATH` for the app to manage a VM. Set `COLIMA_PATH` to an executable if the
   GUI cannot find it.
+- Optional: `kubectl` on `PATH` for managing Kubernetes from the Mac. The
+  Kubernetes panel only checks for an executable when it calls
+  `get_kubernetes_info`; it never runs `kubectl`, and suggests
+  `brew install kubectl` when it is missing.
 - Optional: Docker, for the containerized CI check and release tooling.
 
 The UI can launch without Colima installed, but status and lifecycle actions
@@ -154,18 +158,21 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
-- The suites contain 39 Rust tests and 58 Vitest tests (44 in
-  `src/App.test.tsx`, 14 in `src/lib/colima.test.ts`).
-- Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`, and
-  `notifications.rs` cover status JSON parsing and formatting (including the
-  optional `kubernetes` flag), profile-list parsing, error classification,
-  start-argument validation, stop/lifecycle flag builders, delete-confirmation
-  validation, operation action names, failure/timeout/cancellation messages,
-  the operation guard, subprocess stream capture, timeout/cancel handling, and
-  shared fixtures. They also cover tray tooltip formatting, `MacosSettings`
-  snake_case serialization, startup-settings fallback/persistence/unknown-field
-  preservation, the first-run/window-show decision, and notification window
-  gating and copy. Run them with
+- The suites contain 53 Rust tests and 91 Vitest tests (68 in
+  `src/App.test.tsx`, 23 in `src/lib/colima.test.ts`).
+- Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
+  `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
+  formatting (including the optional `kubernetes` flag), profile-list parsing,
+  error classification, start-argument validation, the Kubernetes tri-state
+  start flag, stop/lifecycle flag builders, delete-confirmation validation,
+  operation action names, failure/timeout/cancellation messages, the operation
+  guard, subprocess stream capture, timeout/cancel handling, and shared
+  fixtures. They also cover tray tooltip formatting, `MacosSettings` snake_case
+  serialization, startup-settings fallback/persistence/unknown-field
+  preservation, the first-run/window-show decision, notification window gating
+  and copy, Kubernetes config parsing and Colima config-base precedence,
+  context/kubeconfig resolution, the `kubectl` PATH lookup, profile enrichment,
+  and `KubernetesInfo` snake_case serialization. Run them with
   `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
 - Frontend tests use Vitest and React Testing Library:
   `src/App.test.tsx` covers profiles, new-profile flow, selected status,
@@ -173,16 +180,23 @@ At this snapshot:
   diagnostics, cancellation, live regions, the activity log, lifecycle
   confirmation dialogs, availability rules, Kubernetes/force-stop warnings,
   typed delete confirmation, busy-disabled action controls, and dialog-scoped
-  Cancel operation, plus macOS settings loading/retry, saving state, actual
-  returned values, and availability when Colima is missing;
+  Cancel operation, plus the Kubernetes panel's live/config/unknown/mismatch
+  states, tri-state toggle persistence and storage migration, disabled-state
+  rules, `+k3s` runtime handling, copyable details, documentation commands,
+  loading/error/retry, failure guidance, and macOS settings loading/retry,
+  saving state, actual returned values, and availability when Colima is missing;
   `src/lib/colima.test.ts` covers helpers, lifecycle argument contracts,
-  cancellation warnings, and the type-key contract.
+  cancellation warnings, the type-key contract, Kubernetes preference, flag,
+  and preview mapping, runtime normalization and support checks, and
+  `classifyKubernetesFailure`.
   `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
   matchers. Run `pnpm test` or `pnpm test:watch`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
   Rust serialization test and the TypeScript key test both read it.
   `src/fixtures/colima-list.json` is the captured `colima list --json` fixture
-  used by the Rust profile parser test.
+  used by the Rust profile parser test; it has no `kubernetes` field (upstream
+  list output does not provide one), so Kubernetes enrichment is tested with
+  injected configs and temp directories.
 - Both suites are part of `pnpm verify`, so the Dockerfile/CI and pre-commit
   hook run them.
 
@@ -208,54 +222,76 @@ items that need a built `.app` are called out at the end of the checklist:
    start-options form.
 5. Start options are prefilled from the selected profile; presets, remembered
    values, command preview, disk-growth validation, and fixed arch/runtime
-   behavior are visible.
-6. Start, Stop, and lifecycle controls stay disabled until the post-action
+   behavior are visible. Kubernetes is not in the Start options accordion; its
+   control is the separate Kubernetes panel.
+6. The selected profile's **Kubernetes** panel shows live and next-start state
+   separately, including **Unknown** and mismatch warnings. With a stopped
+   profile, known status, no operation in flight, and a reported docker or
+   containerd runtime (including `docker+k3s` or `containerd+k3s`), the
+   **Kubernetes for next start** switch is enabled and persists per profile
+   across profile switches and reloads. Confirm it is disabled while running,
+   busy, when status is unavailable, and for a reported unsupported runtime
+   (for example incus); an unreported runtime allows changing it with a
+   caution. Confirm the command preview omits Kubernetes for inherit, shows a
+   single `--kubernetes` token for enable, and shows a single
+   `--kubernetes=false` token for disable (never `--kubernetes=true`).
+7. With Kubernetes enabled or live, the panel shows copyable context and
+   kubeconfig paths, version, port, and the kubeconfig-not-created note. A
+   missing `kubectl` shows `brew install kubectl`; loading, load-error/Retry,
+   and config-error states are visible; both documentation buttons invoke
+   their commands. `kubectl` availability is only a `PATH` lookup, not a run
+   of the binary.
+8. Start, Stop, and lifecycle controls stay disabled until the post-action
    refresh completes. Activity shows the action-specific phase, elapsed time,
    log tail, Copy log, and a warned Cancel operation.
-7. Stop opens a confirmation dialog; the running-container warning is shown,
-   Kubernetes is called out when either status or the profile reports it, and
-   the Force stop checkbox shows its warning. Cancel or Escape closes without
-   starting an operation; confirming passes the selected profile and `force`
-   only when checked.
-8. Restart and Update are enabled only while the selected profile is running;
-   Prune is available whether it is running or stopped; Delete is disabled
-   while running. Every action button is disabled while an operation is in
-   flight. The dialog stays open during the operation and exposes a **Cancel
-   operation** control (disabled with a **Cancelling...** label after the
-   request) that uses the same cancellation path as the Activity panel.
-9. Restart and Update runtime confirm for the selected profile and invoke
-   `colima_restart` or `colima_update`. Prune caches explains that it clears
-   the shared Colima cache used by all profiles (not only the selected one)
-   and invokes `colima_prune`; it does not prune Lima assets. Delete explains
-   that all profile containers, runtime data, and settings are permanently
-   removed, enables only after the exact profile name is typed, and invokes
-   `colima_delete` with `confirm_name`; a mismatch is rejected by the backend.
-   Dialogs close after the action result.
-10. A failure is persistent/dismissible with exit/stream detail; a failed
+9. Stop opens a confirmation dialog; the running-container warning is shown,
+   Kubernetes is called out when live status or the config-enriched profile
+   reports it, and the Force stop checkbox shows its warning. Cancel or Escape
+   closes without starting an operation; confirming passes the selected
+   profile and `force` only when checked.
+10. Restart and Update are enabled only while the selected profile is running;
+    Prune is available whether it is running or stopped; Delete is disabled
+    while running. Every action button is disabled while an operation is in
+    flight. The dialog stays open during the operation and exposes a **Cancel
+    operation** control (disabled with a **Cancelling...** label after the
+    request) that uses the same cancellation path as the Activity panel.
+11. Restart and Update runtime confirm for the selected profile and invoke
+    `colima_restart` or `colima_update`. Prune caches explains that it clears
+    the shared Colima cache used by all profiles (not only the selected one)
+    and invokes `colima_prune`; it does not prune Lima assets. Delete explains
+    that all profile containers, runtime data, and settings are permanently
+    removed, enables only after the exact profile name is typed, and invokes
+    `colima_delete` with `confirm_name`; a mismatch is rejected by the backend.
+    Dialogs close after the action result.
+12. A failure is persistent/dismissible with exit/stream detail; a failed
     refresh marks prior data Stale; a missing CLI or bad COLIMA_PATH shows a
-    dedicated setup panel.
-11. Health and diagnostics shows path/source, version, default profile,
+    dedicated setup panel. Kubernetes-related action errors (including captured
+    stdout/stderr detail; port, memory, missing `kubectl`, or generic Kubernetes
+    failures) show the troubleshooting region and documentation buttons;
+    Dismiss or the next action clears it, stale operation-log lines never
+    trigger it, and unrelated errors do not trigger Kubernetes guidance.
+13. Health and diagnostics shows path/source, version, default profile,
     platform, Re-check, Copy diagnostics, and install/update links.
-12. Window focus, visibility, the 10-second poll, and tray actions keep the
+14. Window focus, visibility, the 10-second poll, and tray actions keep the
     window and tray in sync; tray failures bring the window forward with the
     error.
-13. Closing the window hides it; the tray remains available.
-14. Light and dark appearances remain readable; a narrow window does not
+15. Closing the window hides it; the tray remains available.
+16. Light and dark appearances remain readable; a narrow window does not
     overflow, and reduced-motion preferences disable the animations.
-15. In **macOS settings**, **Launch at login** enables/disables the macOS login
+17. In **macOS settings**, **Launch at login** enables/disables the macOS login
     item (a `LaunchAgent`) and the switch reflects the value returned by the
     backend; confirm the login item in System Settings. Exercise saving,
     inline save errors, and **Retry** after a load error.
-16. From a built `.app`, launch a second instance (or reopen the app while its
+18. From a built `.app`, launch a second instance (or reopen the app while its
     window is hidden): the existing process shows/focuses the window instead of
     opening a second window.
-17. With the main window hidden or minimized, a guarded operation posts a
+19. With the main window hidden or minimized, a guarded operation posts a
     notification for both success and failure. The title is
     `Colima <action> finished` or `failed`; the body names the profile and does
     not include raw output. A visible-window operation must not notify. Allow
     notifications in **System Settings → Notifications → Colima Manager**; the
     app has no notification toggle or permission command.
-18. The tray uses the dedicated template icon and its tooltip reads
+20. The tray uses the dedicated template icon and its tooltip reads
     `Colima Manager — <profile>: Running|Stopped|Unavailable` (initially
     `Checking…`). **Refresh** refreshes tray status and the window; **Open
     App**, Start/Stop, and **Quit** keep their existing behavior.
@@ -270,6 +306,11 @@ change local VM state (delete removes the profile's containers, runtime data,
 and settings; prune clears the shared cache used by all profiles) and can take
 minutes. Do not run them as part of an automated or casual test unless that
 action is intended; prefer a disposable profile or ask the user.
+
+The Kubernetes panel's info lookup is read-only. Changing its switch only
+changes the per-profile saved preference until a later intended start; do not
+run `colima start` or `stop` merely to verify the panel. Unit tests cover the
+toggle, preview, and read-only info with injected configs.
 
 ## Release and build output
 
@@ -286,16 +327,19 @@ action is intended; prefer a disposable profile or ask the user.
 
 ## Troubleshooting
 
-| Symptom                                                 | Check                                                                                                                                                                                                      |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| App window is not visible after `pnpm tauri dev`        | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable the setting. A fresh first run always shows the window.               |
-| Launch at login does not take effect                    | Check **macOS settings** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                         |
-| No notification after an operation                      | Notifications only appear when the operation finishes while the window is hidden or minimized. Check **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt or toggle. |
-| `colima` not found when launched from Finder/app bundle | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                   |
-| Vite fails with "Port 1420 is already in use"           | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                  |
-| `pnpm lint:check` cannot create a `pnpm dlx` cache      | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                               |
-| Frontend says Tauri invoke is unavailable               | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                                                                                             |
-| Rust changes do not appear                              | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                                                                                       |
+| Symptom                                                  | Check                                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App window is not visible after `pnpm tauri dev`         | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable the setting. A fresh first run always shows the window.                                                                                           |
+| Launch at login does not take effect                     | Check **macOS settings** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                                                                                                     |
+| No notification after an operation                       | Notifications only appear when the operation finishes while the window is hidden or minimized. Check **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt or toggle.                                                                             |
+| `colima` not found when launched from Finder/app bundle  | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                                                                                               |
+| Vite fails with "Port 1420 is already in use"            | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                                                                                              |
+| `pnpm lint:check` cannot create a `pnpm dlx` cache       | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                                                                                                           |
+| Frontend says Tauri invoke is unavailable                | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                                                                                                                                                                         |
+| Rust changes do not appear                               | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                                                                                                                                                                   |
+| Kubernetes info says the config could not be read        | The panel shows `config_path`/`config_error`. Check `<config-base>/<profile>/colima.yaml`; the config base follows Colima's precedence (existing `COLIMA_HOME`, existing `~/.colima`, `$XDG_CONFIG_HOME/colima`, then `~/.colima`).                                                    |
+| Kubernetes details are Unknown or the switch is disabled | Unknown saved state can mean a missing/unreadable/malformed profile config. The switch is intentionally disabled while running, busy, or when status is unavailable, and for runtimes other than docker/containerd (`incus`). Stop the profile and re-check status before changing it. |
+| `kubectl is not installed` warning                       | The panel checks `PATH` for an executable `kubectl` only. Install it (for example `brew install kubectl`), then reload the panel; the app never runs `kubectl` for this check.                                                                                                         |
 
 ## Documentation upkeep
 

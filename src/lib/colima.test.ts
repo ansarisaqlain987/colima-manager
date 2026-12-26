@@ -4,12 +4,16 @@ import {
   EMPTY_START_OPTIONS,
   PROFILE_PRESETS,
   cancellationWarning,
+  classifyKubernetesFailure,
   formatDiagnostics,
   formatStartCommandPreview,
   isColimaMissingError,
+  isKubernetesPreference,
+  normalizeContainerRuntime,
   operationPhase,
   parseGibLabel,
   parseStartArgs,
+  runtimeSupportsKubernetes,
   sanitizeDiagnosticText,
   startOptionsFromProfile,
   validateProfileName,
@@ -82,6 +86,17 @@ describe('parseStartArgs', () => {
     expect(() => parseStartArgs(startOptions({ memory: 'not-a-number' }))).toThrow('Memory');
     expect(() => parseStartArgs(startOptions({ disk: '1.5' }))).toThrow('Disk');
   });
+
+  it('maps the Kubernetes preference to the backend tri-state arguments', () => {
+    expect(parseStartArgs(startOptions({ kubernetes: 'enable' }))).toEqual({ kubernetes: true });
+    expect(parseStartArgs(startOptions({ kubernetes: 'disable' }))).toEqual({ kubernetes: false });
+    expect(parseStartArgs(startOptions({ kubernetes: 'inherit' }))).toBeNull();
+    expect(isKubernetesPreference('enable')).toBe(true);
+    expect(isKubernetesPreference('disable')).toBe(true);
+    expect(isKubernetesPreference('inherit')).toBe(true);
+    expect(isKubernetesPreference('true')).toBe(false);
+    expect(isKubernetesPreference(undefined)).toBe(false);
+  });
 });
 
 describe('profile helpers', () => {
@@ -118,6 +133,31 @@ describe('profile helpers', () => {
     expect(parseGibLabel(null)).toBeNull();
   });
 
+  it('maps the saved Kubernetes config into the start-form preference', () => {
+    expect(startOptionsFromProfile({ ...profile, kubernetes: true }).kubernetes).toBe('enable');
+    expect(startOptionsFromProfile({ ...profile, kubernetes: false }).kubernetes).toBe('disable');
+    expect(startOptionsFromProfile({ ...profile, kubernetes: null }).kubernetes).toBe('inherit');
+  });
+
+  it('normalises the +k3s runtime suffix and checks Kubernetes support', () => {
+    expect(normalizeContainerRuntime('docker+k3s')).toBe('docker');
+    expect(normalizeContainerRuntime('containerd+k3s')).toBe('containerd');
+    expect(normalizeContainerRuntime('incus')).toBe('incus');
+    expect(normalizeContainerRuntime(null)).toBeNull();
+    expect(normalizeContainerRuntime('  ')).toBeNull();
+    expect(runtimeSupportsKubernetes('docker+k3s')).toBe(true);
+    expect(runtimeSupportsKubernetes('containerd')).toBe(true);
+    expect(runtimeSupportsKubernetes('incus')).toBe(false);
+    expect(runtimeSupportsKubernetes(null)).toBeNull();
+    expect(
+      startOptionsFromProfile({
+        ...profile,
+        container_runtime: 'docker+k3s',
+        kubernetes: true,
+      }).containerRuntime,
+    ).toBe('docker');
+  });
+
   it('offers the three agreed presets', () => {
     expect(PROFILE_PRESETS.map(({ name, cpu, memory }) => [name, cpu, memory])).toEqual([
       ['Lean', '2', '2'],
@@ -142,10 +182,64 @@ describe('profile helpers', () => {
     );
   });
 
+  it('adds the Kubernetes flag to the start preview', () => {
+    expect(formatStartCommandPreview({ profile: 'dev', kubernetes: true })).toBe(
+      'colima start --profile dev --kubernetes',
+    );
+    expect(formatStartCommandPreview({ profile: 'dev', kubernetes: false })).toBe(
+      'colima start --profile dev --kubernetes=false',
+    );
+    expect(formatStartCommandPreview({ profile: 'dev' })).toBe('colima start --profile dev');
+  });
+
   it('recognises missing CLI and bad COLIMA_PATH errors', () => {
     expect(isColimaMissingError('Colima executable not found in PATH.')).toBe(true);
     expect(isColimaMissingError('COLIMA_PATH is set but does not point to a valid executable')).toBe(true);
     expect(isColimaMissingError('permission denied')).toBe(false);
+  });
+});
+
+describe('classifyKubernetesFailure', () => {
+  it('ignores unrelated errors and non-failure Kubernetes text', () => {
+    expect(classifyKubernetesFailure('address already in use')).toBeNull();
+    expect(classifyKubernetesFailure('out of memory')).toBeNull();
+    expect(classifyKubernetesFailure('Kubernetes is enabled')).toBeNull();
+    expect(classifyKubernetesFailure('Starting k3s.service')).toBeNull();
+  });
+
+  it('recognises port conflicts', () => {
+    expect(classifyKubernetesFailure('error starting kubernetes: listen tcp :6443: bind: address already in use')).toBe(
+      'port',
+    );
+    expect(classifyKubernetesFailure('k3s: bind: address already in use')).toBe('port');
+    expect(classifyKubernetesFailure('kubernetes port 6443 is already in use')).toBe('port');
+  });
+
+  it('recognises out-of-memory failures', () => {
+    expect(classifyKubernetesFailure('error starting kubernetes: Job for k3s.service failed: Out of memory')).toBe(
+      'memory',
+    );
+    expect(classifyKubernetesFailure('k3s.service failed\nOut of memory: Killed process 123 (k3s)')).toBe('memory');
+    expect(classifyKubernetesFailure('kubectl failed: cannot allocate memory')).toBe('memory');
+    expect(classifyKubernetesFailure('k3s was OOMKilled')).toBe('memory');
+    expect(classifyKubernetesFailure('kubernetes: memory cgroup limit reached')).toBe('memory');
+  });
+
+  it('recognises a missing kubectl', () => {
+    expect(classifyKubernetesFailure('kubectl: command not found')).toBe('missing_kubectl');
+    expect(classifyKubernetesFailure('zsh: command not found: kubectl')).toBe('missing_kubectl');
+    expect(classifyKubernetesFailure('kubectl is not installed')).toBe('missing_kubectl');
+    expect(classifyKubernetesFailure('missing kubectl on PATH')).toBe('missing_kubectl');
+  });
+
+  it('falls back to generic for Kubernetes startup and cluster failures', () => {
+    expect(classifyKubernetesFailure('error starting kubernetes: exit status 1')).toBe('generic');
+    expect(classifyKubernetesFailure('Job for k3s.service failed because the control process exited')).toBe('generic');
+    expect(classifyKubernetesFailure('k3s.service failed to start')).toBe('generic');
+    expect(classifyKubernetesFailure('Unable to connect to the server: Kubernetes cluster unreachable')).toBe(
+      'generic',
+    );
+    expect(classifyKubernetesFailure('kubectl cluster-info failed: connection refused')).toBe('generic');
   });
 });
 

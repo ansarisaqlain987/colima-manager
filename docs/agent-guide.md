@@ -12,7 +12,7 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `865598d` (2026-12-26). Trust the
+The docs describe the code based on `main` @ `f2cd46d` (2026-12-26). Trust the
 code if it differs, then fix the docs in the same change.
 
 ## Mental model
@@ -22,19 +22,36 @@ code if it differs, then fix the docs in the same change.
   state; shared types and pure helpers live in `src/lib/colima.ts`.
 - Tauri 2 + Rust host in `src-tauri/src/lib.rs` (pure CLI helpers in
   `src-tauri/src/cli.rs`, startup settings in `src-tauri/src/settings.rs`,
-  notification gating/copy in `src-tauri/src/notifications.rs`); `main.rs` is
-  only bootstrap. The single-instance, autostart, and notification plugins are
-  Rust-owned.
-- Sixteen registered commands: `get_colima_status`, `list_colima_profiles`,
-  `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
-  `colima_start`, `colima_stop`, `colima_restart`, `colima_update`,
-  `colima_prune`, `colima_delete`, `open_install_guide`, and
-  `open_update_guide`, `get_macos_settings`, `set_launch_at_login`, and
+  notification gating/copy in `src-tauri/src/notifications.rs`, and read-only
+  Kubernetes config/file/PATH inspection in `src-tauri/src/kubernetes.rs`);
+  `main.rs` is only bootstrap. The single-instance, autostart, and notification
+  plugins are Rust-owned.
+- Nineteen registered commands: `get_colima_status`, `get_kubernetes_info`,
+  `list_colima_profiles`, `set_selected_profile`, `cancel_colima_operation`,
+  `get_diagnostics`, `colima_start`, `colima_stop`, `colima_restart`,
+  `colima_update`, `colima_prune`, `colima_delete`, `open_install_guide`,
+  `open_update_guide`, `open_kubernetes_guide`, `open_k3s_requirements`,
+  `get_macos_settings`, `set_launch_at_login`, and
   `set_open_window_at_launch`.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem itself.
 - The selected profile is shared by window/tray and persisted in the app config
-  directory. Profile cards come from `colima list --json` (NDJSON or array).
+  directory. Profile cards come from `colima list --json` (NDJSON or array);
+  `ColimaProfile.kubernetes` is then enriched in Rust from the profile's
+  `colima.yaml` because the upstream list command has no `kubernetes` field.
+- The selected profile's **Kubernetes** panel has two distinct state sources:
+  live `status.kubernetes` and the saved config `kubernetes.enabled` returned
+  by read-only `get_kubernetes_info`. Its switch is the per-profile tri-state
+  `StartOptions.kubernetes` (`inherit`/`enable`/`disable`): `enable` sends
+  `kubernetes: true` and the builder emits one `--kubernetes` token, `disable`
+  sends `false` and emits one `--kubernetes=false` token, and `inherit` omits
+  it (never `--kubernetes=true`). The switch is disabled while running, busy,
+  when status is unavailable, and for reported runtimes other than
+  docker/containerd; `+k3s` suffixes are stripped for support checks and start
+  args. The panel shows context/kubeconfig/version/port, a kubeconfig-not-created
+  note, a missing-`kubectl` warning, guide buttons, loading/error/retry, and
+  `classifyKubernetesFailure` guidance for port/memory/missing-kubectl/generic
+  start failures. `kubectl` availability is a `PATH` lookup only.
 - All operation output is streamed as `colima-operation-output` events into the
   window's Activity log; started/finished events carry action and profile.
   Failures include exit status and both streams; a 30-minute timeout kills a
@@ -76,7 +93,10 @@ code if it differs, then fix the docs in the same change.
 - Both frontend and backend rely on a shared shape:
   `active`, `container_runtime`, `cpu`, `memory`, `disk`, `kubernetes`.
 - Profile-list JSON is normalized to `ColimaProfile`; its captured fixture is
-  `src/fixtures/colima-list.json`. Health data is `ColimaDiagnostics`.
+  `src/fixtures/colima-list.json` and has no `kubernetes` field.
+  `load_colima_profiles` enriches `kubernetes` from the profile config;
+  `KubernetesInfo` is the separate read-only info shape. Health data is
+  `ColimaDiagnostics`.
 
 ## Invariants — do not break these
 
@@ -85,7 +105,9 @@ code if it differs, then fix the docs in the same change.
 - **Use snake_case JSON fields.** Rust `ColimaStatus` has `container_runtime`
   and the TS interface uses the same. `MacosSettings` uses `launch_at_login`
   and `open_window_at_launch`, and `settings.json` uses
-  `open_window_at_launch`. Change both sides together.
+  `open_window_at_launch`. `KubernetesInfo` uses `context_name`,
+  `kubeconfig_path`, `kubeconfig_exists`, `kubectl_available`, `config_path`,
+  and `config_error`. Change both sides together.
 - **Do not block the event loop.** Keep blocking `Command::output()` work
   inside `tauri::async_runtime::spawn_blocking`, as the existing commands do.
 - **No shell strings.** Use `Command::arg(...)` for each argument. Do not pass
@@ -132,6 +154,26 @@ code if it differs, then fix the docs in the same change.
   action uses the shared activity log, cancellation, and timeout.
 - **Selected profile is one source of truth.** Persist and update it through
   `SelectedProfile`; window, tray status, and tray start/stop must use it.
+- **Kubernetes state has two sources.** Live state is
+  `ColimaStatus.kubernetes` from `colima status --json`; saved next-start state
+  is `kubernetes.enabled` from `get_kubernetes_info` (and the config-enriched
+  `ColimaProfile.kubernetes`). Never use saved config as live state. The
+  Kubernetes panel's toggle defaults from the profile config, persists
+  `inherit`/`enable`/`disable` per profile, and is disabled while running,
+  busy, status-unavailable, or runtime-unsupported. Keep it out of
+  `StartOptionsFields`.
+- **Kubernetes inspection is read-only.** `get_kubernetes_info` defaults to the
+  selected profile, reads `<config-base>/<profile>/colima.yaml` with Colima's
+  config-base precedence, checks kubeconfig existence, and scans `PATH` for an
+  executable `kubectl`. It must never spawn `colima` or `kubectl`. Keep the
+  config-base/YAML/context/kubeconfig logic in `kubernetes.rs` and its
+  `KubernetesInfo` interface in `src/lib/colima.ts` in sync.
+- **Kubernetes start flags are tri-state.** `None` omits the flag,
+  `Some(true)` adds the single token `--kubernetes`, and `Some(false)` adds the
+  single token `--kubernetes=false`. Never emit `--kubernetes=true`. Keep
+  `StartOptions.kubernetes`, `parseStartArgs`, the command preview, and the
+  Rust builder consistent; `+k3s` is stripped from profile runtime values for
+  support checks and start args.
 - **Diagnostics are best-effort.** `get_diagnostics` must return partial
   health data (path/version/profile errors as fields) rather than failing as a
   whole just because Colima is missing.
@@ -158,8 +200,12 @@ code if it differs, then fix the docs in the same change.
    relevant `*_colima_operation` helper) using separate `.arg(...)` calls.
 3. Validate option values in the pure builder; the UI must pass only supported
    choices and the backend rejects invalid bounds/values.
-4. Add or update focused Rust unit tests for the argument builder/parser.
-5. Run the Rust checks and [development.md](development.md#after-changing-code).
+4. For the optional Kubernetes toggle, preserve the tri-state: `None` omits the
+   flag, `true` emits the single token `--kubernetes`, and `false` emits the
+   single token `--kubernetes=false` (never `--kubernetes=true`). Keep the TS
+   preference/preview in sync.
+5. Add or update focused Rust unit tests for the argument builder/parser.
+6. Run the Rust checks and [development.md](development.md#after-changing-code).
 
 ### Add or change a lifecycle action
 
@@ -191,13 +237,47 @@ code if it differs, then fix the docs in the same change.
    the actual UI states.
 6. If list JSON changes, update `ColimaProfileJson`/`ColimaProfile`,
    `src/fixtures/colima-list.json`, the TypeScript interface, and its parser
-   test together.
+   test together. Upstream `colima list --json` has no `kubernetes` field;
+   `load_colima_profiles` enriches it from profile config through
+   `kubernetes.rs`, so keep that enrichment and its tests in sync.
+
+### Change the Kubernetes panel or info
+
+1. The backend starts in `src-tauri/src/kubernetes.rs`: keep
+   `get_kubernetes_info` read-only (never spawn `colima` or `kubectl`), default
+   to `SelectedProfile`, and preserve Colima's config-base precedence
+   (existing `COLIMA_HOME`, existing `~/.colima`, `$XDG_CONFIG_HOME/colima`,
+   then `~/.colima`), `<base>/<profile>/colima.yaml`, context naming (default/
+   empty/`colima` → `colima`, else `colima-<name>`), kubeconfig selection (first
+   non-empty `KUBECONFIG` entry, else `~/.kube/config`), and the `kubectl` PATH
+   lookup.
+2. Keep the two state sources separate: live `ColimaStatus.kubernetes` from
+   `colima status --json` and saved `KubernetesInfo.enabled` from config. Only
+   the profile config enriches `ColimaProfile.kubernetes`.
+3. The start control is `StartOptions.kubernetes` (`inherit`/`enable`/`disable`)
+   in `KubernetesPanel`, persisted per profile in `localStorage`; keep it out
+   of `StartOptionsFields` and keep the disabled rules (running, busy, status
+   unavailable, unsupported runtime) and `+k3s` runtime normalization. Update
+   `parseStartArgs`, the preview, and `build_start_flags` together.
+4. Update `KubernetesInfo` and `KubernetesPanel`/`KubernetesFailureGuidance`
+   wiring in `src/lib/colima.ts` and `src/App.tsx` when the shape, copy, or
+   guidance changes. Failure guidance is classified only with Kubernetes
+   context and clears on Dismiss or the next action.
+5. Add or update Rust tests (using `tempfile` for config roots) and Vitest
+   coverage for panel/toggle/info/guidance behavior. Update
+   [architecture.md](architecture.md) and
+   [project-structure.md](project-structure.md) as needed.
+6. Do not run state-changing `colima start`/`stop` or live Kubernetes
+   enable/disable to verify the panel unless the task explicitly calls for it;
+   the panel's info lookup is read-only.
 
 ### Add or change UI state
 
 1. Put data/command state and effects in `src/hooks/useColima.ts`; keep small
    view/state wiring in `src/App.tsx` and reusable presentation in
-   `src/components/`. Share types in `src/lib/colima.ts`.
+   `src/components/`. Share types in `src/lib/colima.ts`. `KubernetesPanel`
+   owns its read-only `get_kubernetes_info` loading/error state and
+   `MacosSettingsPanel` owns its load/save state.
 2. Keep loading, error, and empty states distinct in the render tree.
 3. Keep both light and dark CSS working (`prefers-color-scheme`); preserve
    live regions, focus-visible outlines, narrow-width rules, and reduced-motion
@@ -313,6 +393,11 @@ Before handing work back:
       [development.md](development.md#after-changing-code).
 - [ ] Tests were added or updated when logic changed: Rust tests via
       `cargo test`, frontend tests via `pnpm test`; both run in `pnpm verify`.
+- [ ] For Kubernetes changes, live `status.kubernetes` stays separate from
+      saved config, `get_kubernetes_info` stays read-only, start flags remain
+      tri-state (`--kubernetes` / `--kubernetes=false`, never
+      `--kubernetes=true`), per-profile preferences persist, and the toggle
+      stays out of `StartOptionsFields`.
 - [ ] For lifecycle changes, destructive actions still require confirmation
       (typed profile name for Delete), are re-validated in Rust, stay disabled
       in invalid states, and use the shared lock, activity log, cancellation,
