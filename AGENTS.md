@@ -15,7 +15,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `f2cd46d`
+Read the relevant source before editing. The docs describe `main` @ `6cf1239`
 (2026-12-26). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -26,18 +26,20 @@ use it as source material for tracked documentation.
 ## How the app works
 
 - React UI in `src/App.tsx` and `src/components/` uses the `useColima` hook for
-  state and invokes the profile, diagnostics, operation, Kubernetes, guide, and
-  macOS settings commands: `get_colima_status`, `get_kubernetes_info`,
-  `list_colima_profiles`, `set_selected_profile`, `cancel_colima_operation`,
-  `get_diagnostics`, `colima_start`, `colima_stop`, `colima_restart`,
-  `colima_update`, `colima_prune`, `colima_delete`, `open_install_guide`,
-  `open_update_guide`, `open_kubernetes_guide`, `open_k3s_requirements`,
-  `get_macos_settings`, `set_launch_at_login`, and
-  `set_open_window_at_launch`.
+  status/action state and `usePreferences` for preference state, and invokes the
+  profile, diagnostics, operation, Kubernetes, guide, and preferences commands:
+  `get_colima_status`, `get_kubernetes_info`, `list_colima_profiles`,
+  `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
+  `colima_start`, `colima_stop`, `colima_restart`, `colima_update`,
+  `colima_prune`, `colima_delete`, `open_install_guide`, `open_update_guide`,
+  `open_kubernetes_guide`, `open_k3s_requirements`, `get_preferences`,
+  `update_preferences`, `reset_preferences`, and `set_launch_at_login`. The old
+  `get_macos_settings`/`set_open_window_at_launch` commands and `MacosSettings`
+  type are gone; there are twenty registered commands.
 - Rust in `src-tauri/src/lib.rs` builds the tray, runs the installed `colima`
   CLI via the shared operation runner, and streams output to the UI. Pure
-  parsing/argument helpers live in `src-tauri/src/cli.rs`, startup settings in
-  `src-tauri/src/settings.rs`, notification gating/copy in
+  parsing/argument helpers live in `src-tauri/src/cli.rs`, preference storage
+  in `src-tauri/src/settings.rs`, notification gating/copy in
   `src-tauri/src/notifications.rs`, and read-only Kubernetes config, kubeconfig,
   and `kubectl` inspection in `src-tauri/src/kubernetes.rs`; `main.rs` only
   fixes `PATH` and starts the library.
@@ -51,20 +53,33 @@ use it as source material for tracked documentation.
   launch** is enabled (default off). A second launch or macOS reopen shows and
   focuses the existing window; the single-instance plugin is registered first.
   Normal quit paths (tray **Quit**, Cmd+Q, OS termination) exit.
-- **Launch at login** uses the autostart plugin's macOS `LaunchAgent`.
-  **Open window at launch** is persisted in `<app_config_dir>/settings.json` as
-  `{ "open_window_at_launch": bool }` (default false; unknown fields preserved).
-  The main window is configured `visible:false` to avoid a flash.
-  `MacosSettingsPanel` stays visible even when Colima is missing/unavailable;
-  its labelled switches save through the macOS settings commands, disable while
-  saving, apply the actual returned value, and show load/retry and inline save
-  errors.
+- The header **Preferences** dialog (`usePreferences` + `PreferencesDialog`)
+  stays available even when Colima is missing/unavailable. Its unified commands
+  are `get_preferences`, `update_preferences`, `reset_preferences`, and
+  `set_launch_at_login`; `launch_at_login` comes from the autostart plugin's
+  macOS `LaunchAgent` and is OS-managed (not in `settings.json` or the update
+  patch). `<app_config_dir>/settings.json` persists the five fields:
+  `open_window_at_launch` (default false), `auto_refresh` (default true),
+  `refresh_interval_seconds` (default 10; valid 5..=300),
+  `notifications_enabled` (default true), and `confirm_before_stop` (default
+  true). Missing fields fall back; malformed JSON falls back to defaults;
+  invalid stored intervals normalize to 10; partial `update_preferences` patches
+  validate before saving; unknown fields are preserved on update and reset.
+  Reset clears the five persisted fields and disables launch at login. The
+  dialog exposes Status refresh (auto-refresh and interval), Background
+  notifications, Confirm before stopping, Default profile (the shared
+  selected-profile state), Launch at login, Open window at launch, settings-path
+  copy, and confirmed reset, with loading/retry and per-control saving/error
+  state. The main window is configured `visible:false` to avoid a flash.
 - When a guarded operation that runs finishes, Rust posts a notification only
-  if the main window is hidden or minimized, for both success and failure
-  (`Colima <action> finished` / `failed`; the body names the profile, never raw
-  stderr). Visible-window operations do not notify, and notification show
-  errors are ignored. There is no notification toggle or permission command;
-  macOS System Settings manages notification permission.
+  when `notifications_enabled` is true (default) and the main window is hidden
+  or minimized, for both success and failure (`Colima <action> finished` /
+  `failed`; the body names the profile, never raw stderr). Rust reads
+  `notifications_enabled` from `SettingsStore` before window-state gating;
+  `should_notify_for_window_state` takes the flag. Visible-window operations do
+  not notify, and notification show errors are ignored. The **Background
+  notifications** switch in Preferences is the only in-app toggle; macOS System
+  Settings manages permission and there is no permission command.
 - The selected profile is shared by the window and tray and persisted in the
   app config directory. The UI shows profile cards from `colima list --json`,
   a new-profile flow, prefilled start options with presets, a command preview,
@@ -85,22 +100,27 @@ use it as source material for tracked documentation.
   context/kubeconfig/version/port details, a kubeconfig-not-created note, a
   missing-`kubectl` warning, guide buttons, and Kubernetes start-failure
   guidance. `kubectl` availability is a PATH lookup only; nothing runs it.
-- Stop and lifecycle actions open confirmation dialogs: Stop warns about
-  running containers and Kubernetes and offers a warned force-stop checkbox;
-  Restart and Update are available only while running, Prune whenever status is
-  known, and Delete only while stopped after typing the exact profile name.
-  Delete is re-validated in Rust before it runs. Prune clears the shared
-  Colima cache used by all profiles (no Lima assets); Delete runs with `--data`
-  to remove container runtime data. Dialogs are accessible; while an operation
-  is in flight the dialog stays open and exposes a Cancel operation control
-  (disabled/cancelling after the request) wired to the shared cancel state.
+- Restart, Update, Prune, and Delete always open confirmation dialogs. Stop
+  opens its dialog while `confirm_before_stop` is true (the default): it warns
+  about running containers and Kubernetes and offers a warned force-stop
+  checkbox. When the preference is off, Stop directly performs a graceful stop
+  with `force: false` and no dialog. Restart and Update are available only
+  while running, Prune whenever status is known, and Delete only while stopped
+  after typing the exact profile name. Delete is re-validated in Rust before it
+  runs. Prune clears the shared Colima cache used by all profiles (no Lima
+  assets); Delete runs with `--data` to remove container runtime data. Dialogs
+  are accessible; while an operation is in flight the dialog stays open and
+  exposes a Cancel operation control (disabled/cancelling after the request)
+  wired to the shared cancel state.
 - All operation paths share the `OperationState` guard and emit
   `colima-status-changed` / `colima-error` plus operation started/finished
   events to keep the tray and window in sync. They stream
   `colima-operation-output` lines into an activity log; failures include exit
   status and both streams, operations time out after 30 minutes, and a cancel
-  flag stops the child with an action-specific warning. The window polls while
-  visible and on focus.
+  flag stops the child with an action-specific warning. With auto-refresh on
+  (default) the window polls while visible and on focus at the configured
+  interval; turning auto-refresh off disables the timer and focus/visibility
+  triggers while manual, post-action, and status-event refreshes still work.
 
 Full flow: [`docs/architecture.md`](docs/architecture.md).
 
@@ -109,16 +129,18 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
 - `src/main.tsx` — React entry; `src/App.tsx` — UI; `src/App.css` — styling.
 - `src/components/` — `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`,
   `ActivityPanel`, `KubernetesPanel`, `KubernetesFailureGuidance`,
-  `LifecycleActions`, `LifecycleDialog`, `MacosSettingsPanel`.
+  `LifecycleActions`, `LifecycleDialog`, `PreferencesDialog`.
 - `src/hooks/useColima.ts` — status/action state, invokes, events, polling;
-  `src/lib/colima.ts` — shared types and pure start/diagnostics helpers.
+  `src/hooks/usePreferences.ts` — preference loading/saving state, per-control
+  busy/errors, and the serialized update queue; `src/lib/colima.ts` — shared
+  types and pure start/diagnostics helpers.
 - `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
   `src/fixtures/colima-status.json` and `colima-list.json` — contract/list
   fixtures.
 - `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
   tray, and window events; `src-tauri/src/cli.rs` — pure CLI parsers,
   validators, option DTOs, and argument builders; `src-tauri/src/settings.rs` —
-  startup settings store; `src-tauri/src/notifications.rs` — hidden-window
+  preference settings store; `src-tauri/src/notifications.rs` — hidden-window
   notification decisions and copy; `src-tauri/src/kubernetes.rs` — read-only
   Kubernetes profile config, context/kubeconfig, and `kubectl` PATH inspection.
 - `src-tauri/icons/tray-template.png` — dedicated menu-bar template icon.
@@ -141,18 +163,22 @@ Rules for new code:
   in `src/lib/colima.ts`, and `src/fixtures/colima-status.json` in sync. Their
   JSON fields are snake_case: `active`, `container_runtime`, `cpu`, `memory`,
   `disk`, `kubernetes`.
-- Keep lifecycle safety layered: destructive actions need explicit
-  confirmation, Delete requires the exact profile name (re-validated in Rust
-  with a stopped-state re-check), and lifecycle controls stay disabled in
-  invalid states. Route every operation through the shared guarded runner, the
-  same activity log, cancellation, and timeout.
+- Keep lifecycle safety layered: Restart, Update, Prune, and Delete always
+  confirm; Stop opens its dialog while `confirm_before_stop` is true (default)
+  and otherwise directly performs a graceful stop with `force: false`. Delete
+  requires the exact profile name (re-validated in Rust with a stopped-state
+  re-check), and lifecycle controls stay disabled in invalid states. Route
+  every operation through the shared guarded runner, the same activity log,
+  cancellation, and timeout.
 - Keep pure `colima` parsing and argument logic in `src-tauri/src/cli.rs`;
   keep Tauri command registration and orchestration in `lib.rs`; keep Kubernetes
   config/file/PATH inspection in `kubernetes.rs`. Do not run `colima` or
   `kubectl` to answer Kubernetes panel queries.
-- Persist user settings through `SettingsStore` in `src-tauri/src/settings.rs`
-  (not `tauri.conf.json`); keep its JSON fields snake_case and preserve unknown
-  keys when saving.
+- Persist preferences through `SettingsStore` in `src-tauri/src/settings.rs`
+  (not `tauri.conf.json`); keep snake_case fields, the safe defaults, partial
+  update semantics, refresh-interval validation/normalization (5..=300, invalid
+  stored values become 10), and unknown keys on update/reset. `launch_at_login`
+  is OS-managed and stays outside `settings.json` and `update_preferences`.
 - Keep the single-instance plugin registered before any other plugin. Call the
   single-instance, autostart, and notification plugin APIs only from Rust; do
   not add JS plugin packages or Tauri capability permissions for them.
@@ -163,9 +189,10 @@ Rules for new code:
 - The React layer only renders and invokes commands; all filesystem/CLI access
   belongs in Rust.
 - Put UI composition in `src/App.tsx`, reusable view pieces in
-  `src/components/`, data/command state in `src/hooks/useColima.ts`, shared
-  types and pure helpers in `src/lib/colima.ts`, and backend modules under
-  `src-tauri/src/`. Update `docs/project-structure.md` if you add structure.
+  `src/components/`, status/action state in `src/hooks/useColima.ts`,
+  preference state in `src/hooks/usePreferences.ts`, shared types and pure
+  helpers in `src/lib/colima.ts`, and backend modules under `src-tauri/src/`.
+  Update `docs/project-structure.md` if you add structure.
 - New config belongs in the existing place: app settings in
   `src-tauri/tauri.conf.json`, user runtime settings in
   `<app_config_dir>/settings.json` via `SettingsStore`, permissions in
@@ -252,6 +279,27 @@ The full command reference and post-change matrix are in
   closing should not become an exit. Keep the main window `visible:false` and
   keep the single-instance plugin registered first; a second launch or macOS
   reopen should show and focus the existing window.
+- **Preferences are safe-by-default and validated in Rust.** Persisted defaults
+  are `open_window_at_launch: false`, `auto_refresh: true`,
+  `refresh_interval_seconds: 10`, `notifications_enabled: true`, and
+  `confirm_before_stop: true`. Missing fields fall back, malformed JSON falls
+  back to defaults, invalid stored refresh intervals normalize to 10,
+  `update_preferences` accepts partial patches and validates 5..=300 before
+  writing, and unknown JSON keys are preserved on update/reset. Persist through
+  `SettingsStore` in `<app_config_dir>/settings.json`; `launch_at_login` is
+  OS-managed autostart (macOS `LaunchAgent`), is not a `settings.json` entry or
+  update-patch field, and is changed only by `set_launch_at_login`.
+  `reset_preferences` resets the five persisted fields and disables launch at
+  login (an error notes when reset succeeded but disabling failed). The
+  Preferences dialog shows the resolved settings path; its **Default profile**
+  select is the shared selected-profile state, not a separate stored setting,
+  and a successful reset selects `default`, else the first profile, when
+  possible.
+  Notifications require `notifications_enabled` in addition to hidden/minimized
+  window gating. Auto-refresh off stops timer and focus/visibility polling but
+  not manual, post-action, or status/operation-event refreshes. Stop confirms
+  only while `confirm_before_stop` is true; when off it runs a graceful stop
+  with `force: false`.
 - **Kubernetes state has two sources.** Live state is `ColimaStatus.kubernetes`
   from `colima status --json`; saved next-start state is
   `kubernetes.enabled` from the profile config via read-only
@@ -285,10 +333,12 @@ The full command reference and post-change matrix are in
 - **Do not run state-changing Colima commands casually.** `colima start`,
   `stop`, `restart`, `delete`, `prune`, and `update` affect the user's real VM
   and can take minutes. Run them only when the task requires it.
-- **Do not weaken lifecycle safety.** Destructive actions need explicit
-  confirmation, Delete needs a typed profile name plus backend re-validation,
-  invalid lifecycle states stay disabled, and every operation uses the shared
-  operation lock and activity log.
+- **Do not weaken lifecycle safety.** Restart, Update, Prune, and Delete always
+  require explicit confirmation; Stop confirms by default and only skips its
+  dialog through the user's `confirm_before_stop` preference, then performs a
+  graceful stop with `force: false`. Delete needs a typed profile name plus
+  backend re-validation, invalid lifecycle states stay disabled, and every
+  operation uses the shared operation lock and activity log.
 - **Do not commit generated or ignored output:** `dist/`, `src-tauri/target/`,
   `src-tauri/gen/`, `node_modules/`, or `audit/`.
 - **Stay scoped.** Do not reformat or rename unrelated files. Do not bypass a

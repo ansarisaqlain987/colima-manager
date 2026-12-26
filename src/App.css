@@ -1351,39 +1351,111 @@ body {
   }
 }
 
-.macos-settings {
-  margin-bottom: 1.25rem;
-  padding: 1.1rem 1.25rem;
+.header .btn-preferences {
+  margin-top: 0.85rem;
+  padding: 0.4rem 0.95rem;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 0.82rem;
+}
+
+.header .btn-preferences:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.header .btn-preferences:focus-visible {
+  outline-color: #ffffff;
+}
+
+.preferences-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(10, 10, 20, 0.58);
+}
+
+.preferences-dialog {
+  width: 100%;
+  max-width: 36rem;
+  max-height: calc(100vh - 2.5rem);
+  overflow-y: auto;
+  padding: 1.25rem 1.4rem;
   border-radius: 16px;
   color: #1a1a1a;
-  background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12);
+  background: #ffffff;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+  text-align: left;
 }
 
-.macos-settings h2 {
+.preferences-dialog:focus {
+  outline: none;
+}
+
+.preferences-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.preferences-dialog-header h2 {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.25rem;
   font-weight: 650;
+  line-height: 1.3;
 }
 
-.macos-settings-intro {
-  margin-top: 0.35rem;
+.preferences-dialog-intro {
+  margin-top: 0.25rem;
   color: #5a5a5a;
   font-size: 0.82rem;
   line-height: 1.45;
 }
 
-.macos-settings-loading {
+.preferences-dialog-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: 8px;
+  color: #666666;
+  background: transparent;
+  font: inherit;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.preferences-dialog-close:hover {
+  color: #222222;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.preferences-dialog-body {
+  margin-top: 0.9rem;
+  color: #333333;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.preferences-loading {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  margin-top: 0.85rem;
   color: #5a5a5a;
   font-size: 0.82rem;
   line-height: 1.45;
 }
 
-.macos-settings-spinner {
+.preferences-spinner {
   display: inline-block;
   flex: none;
   width: 0.85rem;
@@ -1394,55 +1466,57 @@ body {
   animation: spin 0.8s linear infinite;
 }
 
-.macos-settings-load-error {
-  margin-top: 0.85rem;
+.preferences-load-error {
   color: #b91c1c;
   font-size: 0.82rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.macos-settings-retry {
-  flex: none;
+.preferences-retry {
   margin-top: 0.6rem;
   padding: 0.4rem 0.75rem;
   font-size: 0.8rem;
 }
 
-.macos-settings-subheading {
-  margin: 1rem 0 0;
-  color: #1a1a1a;
-  font-size: 0.85rem;
+.preferences-section {
+  margin-top: 0.95rem;
+  padding-top: 0.95rem;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.preferences-section:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.preferences-section-heading {
+  margin: 0 0 0.55rem;
+  font-size: 0.86rem;
   font-weight: 650;
 }
 
-.macos-settings-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  margin-top: 0.6rem;
-}
-
-.macos-setting {
-  padding: 0.7rem 0.85rem;
+.preferences-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.35rem 1rem;
+  padding: 0.55rem 0.7rem;
   border: 1px solid rgba(0, 0, 0, 0.08);
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.02);
 }
 
-.macos-setting-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
+.preferences-row + .preferences-row {
+  margin-top: 0.5rem;
 }
 
-.macos-setting-copy {
-  flex: 1;
+.preferences-row-copy {
   min-width: 0;
 }
 
-.macos-setting-label {
+.preferences-label {
   display: block;
   color: #1a1a1a;
   font-size: 0.875rem;
@@ -1450,23 +1524,22 @@ body {
   cursor: pointer;
 }
 
-.macos-setting-description {
-  margin-top: 0.2rem;
+.preferences-description {
+  margin-top: 0.15rem;
   color: #5a5a5a;
   font-size: 0.78rem;
   line-height: 1.45;
 }
 
-.macos-setting-control {
+.preferences-row-control {
   display: flex;
-  flex: none;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 0.25rem;
   min-width: 2.7rem;
 }
 
-.macos-switch {
+.toggle-switch {
   position: relative;
   flex: none;
   width: 2.7rem;
@@ -1483,7 +1556,7 @@ body {
     border-color 0.18s ease;
 }
 
-.macos-switch::after {
+.toggle-switch::after {
   position: absolute;
   top: 50%;
   left: 0.17rem;
@@ -1497,29 +1570,31 @@ body {
   transition: transform 0.18s ease;
 }
 
-.macos-switch:checked {
+.toggle-switch:checked {
   border-color: #4338ca;
   background: #4338ca;
 }
 
-.macos-switch:checked::after {
+.toggle-switch:checked::after {
   transform: translate(1.1rem, -50%);
 }
 
-.macos-switch:disabled {
+.toggle-switch:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
-.macos-setting-saving {
+.preferences-saving {
   color: #5a5a5a;
   font-size: 0.68rem;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
-.macos-setting-error {
-  margin-top: 0.55rem;
-  padding-top: 0.55rem;
+.preferences-field-error {
+  grid-column: 1 / -1;
+  margin-top: 0.35rem;
+  padding-top: 0.45rem;
   border-top: 1px solid rgba(185, 28, 28, 0.15);
   color: #b91c1c;
   font-size: 0.78rem;
@@ -1527,75 +1602,212 @@ body {
   overflow-wrap: anywhere;
 }
 
-.macos-settings-info {
-  margin-top: 0.75rem;
+.preferences-select {
+  min-width: 9rem;
+  max-width: 11rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #d4d4d4;
+  border-radius: 8px;
+  color: #1a1a1a;
+  background: #ffffff;
+  font: inherit;
+  font-size: 0.82rem;
 }
 
-.macos-settings-info p {
-  margin-top: 0.2rem;
+.preferences-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.preferences-info {
+  margin-top: 0.5rem;
+  color: #5a5a5a;
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.preferences-path-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+}
+
+.preferences-path {
+  flex: 1 1 15rem;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.05);
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.preferences-copy {
+  flex: none;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.78rem;
+}
+
+.preferences-copy-status,
+.preferences-reset-status {
+  margin-top: 0.45rem;
+  color: #166534;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.preferences-reset {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.preferences-reset-start {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8rem;
+}
+
+.preferences-reset-confirm {
+  padding: 0.7rem 0.75rem;
+  border: 1px solid rgba(185, 28, 28, 0.2);
+  border-radius: 10px;
+  color: #7f1d1d;
+  background: rgba(185, 28, 28, 0.04);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.preferences-reset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.preferences-reset-actions .btn {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8rem;
+}
+
+.preferences-note {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
   color: #5a5a5a;
   font-size: 0.78rem;
   line-height: 1.5;
 }
 
 @media (prefers-color-scheme: dark) {
-  .macos-settings {
+  .preferences-dialog {
     color: #e8e8e8;
-    background: rgba(30, 30, 50, 0.95);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+    background: #1f1f35;
   }
 
-  .macos-settings h2,
-  .macos-settings-subheading,
-  .macos-setting-label {
+  .preferences-dialog-intro,
+  .preferences-loading,
+  .preferences-description,
+  .preferences-saving,
+  .preferences-info,
+  .preferences-note {
+    color: #bbbbbb;
+  }
+
+  .preferences-dialog-close {
+    color: #cccccc;
+  }
+
+  .preferences-dialog-close:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .preferences-dialog-body {
+    color: #dddddd;
+  }
+
+  .preferences-section,
+  .preferences-reset,
+  .preferences-note {
+    border-top-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .preferences-section-heading,
+  .preferences-label {
     color: #f0f0f0;
   }
 
-  .macos-settings-intro,
-  .macos-settings-loading,
-  .macos-setting-description,
-  .macos-setting-saving,
-  .macos-settings-info p {
-    color: #bbb;
-  }
-
-  .macos-settings-spinner {
-    border-color: rgba(165, 180, 252, 0.3);
-    border-top-color: #a5b4fc;
-  }
-
-  .macos-settings-load-error,
-  .macos-setting-error {
-    color: #fca5a5;
-  }
-
-  .macos-setting {
+  .preferences-row {
     border-color: rgba(255, 255, 255, 0.08);
     background: rgba(255, 255, 255, 0.04);
   }
 
-  .macos-setting-error {
-    border-top-color: rgba(252, 165, 165, 0.2);
-  }
-
-  .macos-switch {
-    border-color: #555;
+  .toggle-switch {
+    border-color: #555555;
     background: #3f3f5c;
   }
 
-  .macos-switch:checked {
+  .toggle-switch:checked {
     border-color: #818cf8;
     background: #6366f1;
+  }
+
+  .preferences-select {
+    border-color: #444444;
+    color: #eeeeee;
+    background: #151528;
+  }
+
+  .preferences-load-error,
+  .preferences-field-error {
+    color: #fca5a5;
+  }
+
+  .preferences-field-error {
+    border-top-color: rgba(252, 165, 165, 0.2);
+  }
+
+  .preferences-spinner {
+    border-color: rgba(165, 180, 252, 0.3);
+    border-top-color: #a5b4fc;
+  }
+
+  .preferences-path {
+    color: #e8e8e8;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .preferences-reset-confirm {
+    border-color: rgba(248, 113, 113, 0.35);
+    color: #fecaca;
+    background: rgba(248, 113, 113, 0.08);
+  }
+
+  .preferences-copy-status,
+  .preferences-reset-status {
+    color: #86efac;
   }
 }
 
 @media (max-width: 560px) {
-  .macos-setting {
-    padding: 0.7rem 0.75rem;
+  .preferences-dialog {
+    padding: 1.1rem;
   }
 
-  .macos-setting-row {
-    gap: 0.75rem;
+  .preferences-row {
+    grid-template-columns: 1fr;
+  }
+
+  .preferences-row-control {
+    align-items: flex-start;
+  }
+
+  .preferences-select {
+    max-width: 100%;
   }
 }
 

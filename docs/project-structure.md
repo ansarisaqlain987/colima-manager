@@ -1,6 +1,6 @@
 # Project structure and code placement
 
-**Snapshot:** 2026-12-26, based on `main` @ `f2cd46d`.
+**Snapshot:** 2026-12-26, based on `main` @ `6cf1239`.
 
 ## Directory tree (tracked files)
 
@@ -21,12 +21,14 @@
 │   │   ├── KubernetesPanel.tsx
 │   │   ├── LifecycleActions.tsx
 │   │   ├── LifecycleDialog.tsx
-│   │   ├── MacosSettingsPanel.tsx
+│   │   ├── PreferencesDialog.tsx
 │   │   ├── ProfileSwitcher.tsx
 │   │   └── StartOptionsFields.tsx
 │   ├── fixtures/colima-list.json
 │   ├── fixtures/colima-status.json
-│   ├── hooks/useColima.ts
+│   ├── hooks/
+│   │   ├── useColima.ts
+│   │   └── usePreferences.ts
 │   ├── lib/colima.ts
 │   ├── lib/colima.test.ts
 │   ├── test/setup.ts
@@ -69,39 +71,40 @@
 
 ## What each part does
 
-| Path                                                    | Responsibility                                                                                                                                                                                                                                                                     |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/main.tsx`                                          | React entry point; mounts `<App />` in `StrictMode`.                                                                                                                                                                                                                               |
-| `src/App.tsx`                                           | Dashboard composition: profiles, status, setup, onboarding, lifecycle action dialogs, macOS settings, Kubernetes panel wiring, error/activity/health wiring.                                                                                                                       |
-| `src/components/`                                       | `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `KubernetesPanel`, `KubernetesFailureGuidance`, `LifecycleActions`, `LifecycleDialog`, and `MacosSettingsPanel` presentational components.                                                                |
-| `src/hooks/useColima.ts`                                | Status/profile/diagnostic state, six-operation invokes, cancellation, polling, events, and last-checked time. The macOS settings panel owns its load/save state; `KubernetesPanel` owns its `get_kubernetes_info` loading/error state.                                             |
-| `src/lib/colima.ts`                                     | Shared types (including `Operation`/`OperationArgsMap`, `MacosSettings`, `KubernetesInfo`) and pure helpers for start forms, Kubernetes preferences/failure classification, phases/cancellation warnings, diagnostics, and redaction.                                              |
-| `src/App.test.tsx`, `src/lib/colima.test.ts`            | Vitest/RTL coverage for profiles, diagnostics, refresh/cancel, lifecycle confirmations/guards, Kubernetes panel/guidance, UI state, onboarding, macOS settings, and helpers.                                                                                                       |
-| `src/test/setup.ts`, `src/fixtures/`                    | DOM matcher setup; captured status/list contract fixtures.                                                                                                                                                                                                                         |
-| `src/App.css`                                           | All component styles and light/dark colour rules.                                                                                                                                                                                                                                  |
-| `public/favicon.svg`                                    | Product favicon referenced by `index.html`.                                                                                                                                                                                                                                        |
-| `src-tauri/src/main.rs`                                 | Native entry: `fix_path_env::fix()`, then calls the library. Keep it a tiny bootstrap.                                                                                                                                                                                             |
-| `src-tauri/src/cli.rs`                                  | Pure Colima helpers: status/profile parsing (status carries optional `kubernetes`; the list parser tolerates the field), path inspection, start/stop/lifecycle argument validation and builders, delete-confirmation validation, and option DTOs.                                  |
-| `src-tauri/src/kubernetes.rs`                           | Read-only Kubernetes helpers: Colima config-base precedence, `colima.yaml` parsing, context/kubeconfig resolution, kubectl PATH lookup, profile-list enrichment, and `KubernetesInfo`.                                                                                             |
-| `src-tauri/src/lib.rs`                                  | Tauri builder, plugins (single-instance, autostart, notification), commands, selected-profile state, shared guarded operation runner/cancel, delete precondition, diagnostics, Kubernetes info/guide commands, macOS settings commands, notification trigger, tray, window events. |
-| `src-tauri/src/settings.rs`                             | `AppSettings`/`SettingsStore` for `<app_config_dir>/settings.json`, default startup preference, unknown-field preservation, and the first-run/window-show decision.                                                                                                                |
-| `src-tauri/src/notifications.rs`                        | Hidden/minimized-window notification decision and success/failure title/body copy; never includes command output.                                                                                                                                                                  |
-| `src-tauri/icons/tray-template.png`                     | Dedicated template icon used by the menu-bar tray.                                                                                                                                                                                                                                 |
-| `src-tauri/tauri.conf.json`                             | App identity, window config, CSP, dev/build hooks, bundle targets/icons.                                                                                                                                                                                                           |
-| `src-tauri/capabilities/default.json`                   | Tauri permissions for the `main` window (`core:default`).                                                                                                                                                                                                                          |
-| `src-tauri/Info.plist`                                  | macOS bundle metadata; sets `LSUIElement` so the app has no Dock icon.                                                                                                                                                                                                             |
-| `src-tauri/Cargo.toml` / `Cargo.lock`                   | Rust crate (`colima_manager_lib`), Tauri, Rust-only single-instance/autostart/notification plugins, `serde_yaml_ng`, and the `tempfile` dev-dependency.                                                                                                                            |
-| `package.json` / `pnpm-lock.yaml`                       | Frontend/Tauri/test scripts and JS dependencies. Use `pnpm` only.                                                                                                                                                                                                                  |
-| `vite.config.ts`                                        | Port 1420, strict port, dev host/HMR, ignores `src-tauri/**` in watch.                                                                                                                                                                                                             |
-| `vitest.config.ts`                                      | jsdom test environment and test setup file.                                                                                                                                                                                                                                        |
-| `tsconfig*.json`                                        | TypeScript project settings; `strict` and unused checks are on.                                                                                                                                                                                                                    |
-| `eslint.config.js`, `.prettierrc`, `.lintstagedrc.json` | Lint/format configuration and staged-file tasks.                                                                                                                                                                                                                                   |
-| `.husky/pre-commit`                                     | Runs lint-staged, then `pnpm verify` (the same pipeline as the Dockerfile/CI).                                                                                                                                                                                                     |
-| `.github/workflows/`                                    | Compile/check validation and the manual release workflow.                                                                                                                                                                                                                          |
-| `Dockerfile`                                            | Container recipe used by CI for the full verification pipeline.                                                                                                                                                                                                                    |
-| `.skills/`                                              | Local skill definitions for commit, PR, review, review-fix, and release workflows.                                                                                                                                                                                                 |
-| `docs/`                                                 | Tracked architecture, structure, development, and agent documentation.                                                                                                                                                                                                             |
-| `AGENTS.md`                                             | Repository-wide rules for AI agents; conventions take precedence.                                                                                                                                                                                                                  |
+| Path                                                    | Responsibility                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.tsx`                                          | React entry point; mounts `<App />` in `StrictMode`.                                                                                                                                                                                                                                                                   |
+| `src/App.tsx`                                           | Dashboard composition: profiles, status, setup, onboarding, lifecycle action dialogs, the Preferences dialog, Kubernetes panel wiring, and error/activity/health wiring.                                                                                                                                               |
+| `src/components/`                                       | `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `KubernetesPanel`, `KubernetesFailureGuidance`, `LifecycleActions`, `LifecycleDialog`, and `PreferencesDialog` presentational components.                                                                                                     |
+| `src/hooks/useColima.ts`                                | Status/profile/diagnostic state, six-operation invokes, cancellation, preference-driven polling, events, and last-checked time. `KubernetesPanel` owns its `get_kubernetes_info` loading/error state.                                                                                                                  |
+| `src/hooks/usePreferences.ts`                           | Preferences loading with safe defaults, serialized update/reset/setLaunchAtLogin calls, per-control saving/error state, and reload.                                                                                                                                                                                    |
+| `src/lib/colima.ts`                                     | Shared types (including `Operation`/`OperationArgsMap`, `Preferences`/`PreferencesPatch`, `KubernetesInfo`) and pure helpers for start forms, preferences defaults/interval validation, Kubernetes preferences/failure classification, phases/cancellation warnings, diagnostics, and redaction.                       |
+| `src/App.test.tsx`, `src/lib/colima.test.ts`            | Vitest/RTL coverage for profiles, diagnostics, refresh/cancel, lifecycle confirmations/guards, Kubernetes panel/guidance, UI state, onboarding, Preferences dialog/behavior, and helpers.                                                                                                                              |
+| `src/test/setup.ts`, `src/fixtures/`                    | DOM matcher setup; captured status/list contract fixtures.                                                                                                                                                                                                                                                             |
+| `src/App.css`                                           | All component styles and light/dark colour rules.                                                                                                                                                                                                                                                                      |
+| `public/favicon.svg`                                    | Product favicon referenced by `index.html`.                                                                                                                                                                                                                                                                            |
+| `src-tauri/src/main.rs`                                 | Native entry: `fix_path_env::fix()`, then calls the library. Keep it a tiny bootstrap.                                                                                                                                                                                                                                 |
+| `src-tauri/src/cli.rs`                                  | Pure Colima helpers: status/profile parsing (status carries optional `kubernetes`; the list parser tolerates the field), path inspection, start/stop/lifecycle argument validation and builders, delete-confirmation validation, and option DTOs.                                                                      |
+| `src-tauri/src/kubernetes.rs`                           | Read-only Kubernetes helpers: Colima config-base precedence, `colima.yaml` parsing, context/kubeconfig resolution, kubectl PATH lookup, profile-list enrichment, and `KubernetesInfo`.                                                                                                                                 |
+| `src-tauri/src/lib.rs`                                  | Tauri builder, plugins (single-instance, autostart, notification), commands, selected-profile state, shared guarded operation runner/cancel, delete precondition, diagnostics, Kubernetes info/guide commands, preferences (get/update/reset) and launch-at-login commands, notification trigger, tray, window events. |
+| `src-tauri/src/settings.rs`                             | `AppSettings`/`SettingsStore` for `<app_config_dir>/settings.json`: preference defaults, partial updates, refresh-interval validation/normalization, reset, unknown-field preservation, and the first-run/window-show decision.                                                                                        |
+| `src-tauri/src/notifications.rs`                        | Hidden/minimized-window notification decision (with the `notifications_enabled` gate) and success/failure title/body copy; never includes command output.                                                                                                                                                              |
+| `src-tauri/icons/tray-template.png`                     | Dedicated template icon used by the menu-bar tray.                                                                                                                                                                                                                                                                     |
+| `src-tauri/tauri.conf.json`                             | App identity, window config, CSP, dev/build hooks, bundle targets/icons.                                                                                                                                                                                                                                               |
+| `src-tauri/capabilities/default.json`                   | Tauri permissions for the `main` window (`core:default`).                                                                                                                                                                                                                                                              |
+| `src-tauri/Info.plist`                                  | macOS bundle metadata; sets `LSUIElement` so the app has no Dock icon.                                                                                                                                                                                                                                                 |
+| `src-tauri/Cargo.toml` / `Cargo.lock`                   | Rust crate (`colima_manager_lib`), Tauri, Rust-only single-instance/autostart/notification plugins, `serde_yaml_ng`, and the `tempfile` dev-dependency.                                                                                                                                                                |
+| `package.json` / `pnpm-lock.yaml`                       | Frontend/Tauri/test scripts and JS dependencies. Use `pnpm` only.                                                                                                                                                                                                                                                      |
+| `vite.config.ts`                                        | Port 1420, strict port, dev host/HMR, ignores `src-tauri/**` in watch.                                                                                                                                                                                                                                                 |
+| `vitest.config.ts`                                      | jsdom test environment and test setup file.                                                                                                                                                                                                                                                                            |
+| `tsconfig*.json`                                        | TypeScript project settings; `strict` and unused checks are on.                                                                                                                                                                                                                                                        |
+| `eslint.config.js`, `.prettierrc`, `.lintstagedrc.json` | Lint/format configuration and staged-file tasks.                                                                                                                                                                                                                                                                       |
+| `.husky/pre-commit`                                     | Runs lint-staged, then `pnpm verify` (the same pipeline as the Dockerfile/CI).                                                                                                                                                                                                                                         |
+| `.github/workflows/`                                    | Compile/check validation and the manual release workflow.                                                                                                                                                                                                                                                              |
+| `Dockerfile`                                            | Container recipe used by CI for the full verification pipeline.                                                                                                                                                                                                                                                        |
+| `.skills/`                                              | Local skill definitions for commit, PR, review, review-fix, and release workflows.                                                                                                                                                                                                                                     |
+| `docs/`                                                 | Tracked architecture, structure, development, and agent documentation.                                                                                                                                                                                                                                                 |
+| `AGENTS.md`                                             | Repository-wide rules for AI agents; conventions take precedence.                                                                                                                                                                                                                                                      |
 
 ### Local-only and generated paths
 
@@ -165,50 +168,68 @@ mix a refactor with a behaviour change unless the task needs it.
   Call these plugins from Rust only; do not add JS plugin packages or plugin
   capability permissions. Notification permission is managed in macOS System
   Settings.
-- Persist startup preferences through `SettingsStore`: keep the
-  `<app_config_dir>/settings.json` shape snake_case, default
-  `open_window_at_launch` to false, and preserve unknown fields when saving.
+- Persist preferences through `SettingsStore` in
+  `<app_config_dir>/settings.json`: keep snake_case fields and these defaults:
+  `open_window_at_launch: false`, `auto_refresh: true`,
+  `refresh_interval_seconds: 10`, `notifications_enabled: true`,
+  `confirm_before_stop: true`. Preserve unknown fields on update and reset;
+  accept partial patches (5..=300 for the interval) through
+  `update_preferences`, reset the five fields with `reset_preferences`, and
+  normalize an invalid stored interval to 10. `launch_at_login` is OS-managed
+  by the autostart plugin, is not in `settings.json`, and is changed only by
+  `set_launch_at_login` (not by `update_preferences`). The dialogs read all of
+  this through the unified `Preferences` snapshot.
 - Any blocking CLI work belongs inside `spawn_blocking` (follow the existing
   async command pattern). Do not block the Tauri event loop.
 - Build `Command` arguments individually (`cmd.arg("--flag").arg(value)`), never
   by constructing a shell string. Trim/validate optional string inputs as the
   existing code does.
-- Lifecycle safety is layered: the UI requires explicit confirmation (typed
-  profile name for Delete, warned Force stop), `colima_delete` re-validates the
-  name and stopped state under the operation lock, invalid-state actions stay
-  disabled, and all operations use `run_guarded_operation` with the shared
-  activity log, cancellation, and timeout.
+- Lifecycle safety is layered: the UI requires explicit confirmation for
+  lifecycle actions (typed profile name for Delete, warned Force stop when the
+  Stop dialog is shown), `colima_delete` re-validates the name and stopped state
+  under the operation lock, invalid-state actions stay disabled, and all
+  operations use `run_guarded_operation` with the shared activity log,
+  cancellation, and timeout. Stop honors `confirm_before_stop`; when it is off,
+  Stop directly invokes a graceful stop with `force: false` and no dialog.
 - The backend owns all `colima` interaction. The React layer must not spawn
   processes or access the filesystem directly.
 - Keep shared fields in sync with the TypeScript interfaces in
   `src/lib/colima.ts` (`ColimaStatus`, `ColimaProfile`, `KubernetesInfo`,
-  diagnostics) and the shared fixtures used by both sides' tests.
+  `Preferences`/`PreferencesPatch`, diagnostics) and the shared fixtures used by
+  both sides' tests.
 
 `src-tauri/src/cli.rs` holds the pure Colima parsing/argument layer,
 `kubernetes.rs` the read-only Kubernetes config/file/PATH helpers,
-`settings.rs` the startup settings store, and `notifications.rs` notification
-helpers. If `lib.rs` grows further, introduce focused sibling modules (for
-example `commands.rs` or `tray.rs`), re-export what `run()` needs, and update
-this document in the same change.
+`settings.rs` the preference settings store, and `notifications.rs`
+notification helpers. If `lib.rs` grows further, introduce focused sibling
+modules (for example `commands.rs` or `tray.rs`), re-export what `run()` needs,
+and update this document in the same change.
 
 ### Frontend placement rules
 
 - `src/App.tsx` composes the UI and owns small view-state concerns (form values,
-  new-profile visibility, onboarding). Data loading, operations, polling, and
-  events belong in `src/hooks/useColima.ts`; shared types and pure helpers
-  belong in `src/lib/colima.ts`.
+  new-profile visibility, onboarding, preferences dialog visibility). Data
+  loading, operations, polling, and events belong in `src/hooks/useColima.ts`;
+  preferences loading/saving belongs in `src/hooks/usePreferences.ts`; shared
+  types and pure helpers belong in `src/lib/colima.ts`.
 - Reusable view pieces already live in `src/components/` (PascalCase files).
 - Use `invoke` from `@tauri-apps/api/core` only; the command names are
   `get_colima_status`, `get_kubernetes_info`, `list_colima_profiles`,
   `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
   `colima_start`, `colima_stop`, `colima_restart`, `colima_update`,
   `colima_prune`, `colima_delete`, `open_install_guide`, `open_update_guide`,
-  `open_kubernetes_guide`, `open_k3s_requirements`, `get_macos_settings`,
-  `set_launch_at_login`, and `set_open_window_at_launch`.
-- `MacosSettingsPanel` owns its loading/saving state and command calls. It stays
-  rendered when Colima is missing or unavailable; its labelled switches must
-  show loading/retry and inline save errors and apply the boolean the backend
-  returns.
+  `open_kubernetes_guide`, `open_k3s_requirements`, `get_preferences`,
+  `update_preferences`, `reset_preferences`, and `set_launch_at_login`. The old
+  `get_macos_settings` and `set_open_window_at_launch` commands are gone.
+- The header **Preferences** dialog uses `usePreferences` for its loading,
+  per-control saving/error state, update, reset, and launch-at-login calls. It
+  stays available when Colima is missing or unavailable; it shows a loading
+  state and a load error with **Retry**, and each control applies the value the
+  backend returns while keeping its previous value on failure. Safe defaults
+  drive behavior until preferences load. The **Default profile** select calls
+  the shared `selectProfile` path; it is not a separately stored preference.
+  Reset is a confirmed operation that also selects `default` or the first
+  profile when possible and returns launch at login to off.
 - The selected profile's Kubernetes UI lives in `KubernetesPanel`, with
   `KubernetesFailureGuidance` for classified start failures. Keep
   `StartOptions.kubernetes` tri-state (`inherit`/`enable`/`disable`) and its
@@ -239,7 +260,7 @@ this document in the same change.
 - Port 1420 is fixed in both `vite.config.ts` and `tauri.conf.json`; port 1421
   is used only for HMR when `TAURI_DEV_HOST` is set.
 - Keep configuration in the place Tauri expects: Tauri/window config in
-  `tauri.conf.json`, runtime startup preferences in
+  `tauri.conf.json`, runtime preferences in
   `<app_config_dir>/settings.json` via `SettingsStore`, permissions in
   `capabilities/`, macOS metadata in `Info.plist`, Vite settings in
   `vite.config.ts`.

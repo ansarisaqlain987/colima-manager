@@ -202,7 +202,7 @@ export function KubernetesPanel({
         <input
           ref={toggleRef}
           id={toggleId}
-          className="macos-switch kubernetes-switch"
+          className="toggle-switch kubernetes-switch"
           type="checkbox"
           checked={nextStartEnabled === true}
           disabled={toggleDisabled}

@@ -8,13 +8,16 @@ restart/update/prune/delete lifecycle actions, and first-run/diagnostics
 guidance. A per-profile Kubernetes panel compares live status with the saved
 config, lets a stopped profile enable, disable, or inherit Kubernetes for the
 next start, shows context/kubeconfig details, and offers troubleshooting
-guidance for common start failures. macOS integration adds launch-at-login and
-open-window-at-launch settings, single-instance window focusing, notifications
-for operations finished while the window is hidden or minimized, and a tray
-tooltip that shows the selected profile and status with a Refresh item. Stop
-and other lifecycle actions explain their impact in accessible dialogs; Delete
-requires typing the profile name, and Stop warns about Kubernetes and offers a
-warned force-stop option.
+guidance for common start failures. macOS integration adds single-instance
+window focusing, notifications for operations finished while the window is
+hidden or minimized, and a tray tooltip that shows the selected profile and
+status with a Refresh item. A Preferences dialog controls auto-refresh and its
+interval, background notifications, confirmation before stopping, the default
+profile, and startup (launch at login and open window at launch); it also shows
+the settings file path and can reset preferences to defaults. Stop and other
+lifecycle actions explain their impact in accessible dialogs; Delete requires
+typing the profile name, and Stop warns about Kubernetes and offers a warned
+force-stop option when confirmation is enabled.
 
 > Before making any changes, read `AGENTS.md` for repository conventions and
 > workflow, then use the [developer documentation](docs/README.md) for
@@ -72,8 +75,10 @@ Use `pnpm` for all commands in this repository.
   a macOS `LaunchAgent`, and a second launch or reopen focuses the existing
   window. The tray tooltip shows `Colima Manager — <profile>: Running|Stopped|Unavailable`
   and **Refresh** re-reads status. Operations that finish while the window is
-  hidden or minimized post a notification; macOS System Settings manages
-  notification permission.
+  hidden or minimized post a notification when **Background notifications** is
+  enabled in **Preferences**; macOS System Settings manages notification
+  permission. The Preferences dialog also shows the
+  `<app_config_dir>/settings.json` path.
 
 ## Where to Look First
 

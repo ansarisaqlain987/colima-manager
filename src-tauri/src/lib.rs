@@ -33,7 +33,8 @@ use cli::{
 use kubernetes::KubernetesInfo;
 use notifications::{operation_notification, should_notify_for_window_state};
 use settings::{
-    should_show_main_window, SettingsStore, FIRST_RUN_MARKER_FILE_NAME, SETTINGS_FILE_NAME,
+    should_show_main_window, Preferences, PreferencesPatch, SettingsStore,
+    FIRST_RUN_MARKER_FILE_NAME, SETTINGS_FILE_NAME,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -782,9 +783,10 @@ fn notify_operation_result_if_hidden(app: &AppHandle, action: &str, profile: &st
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    let notifications_enabled = app.state::<SettingsStore>().current().notifications_enabled;
     let visible = window.is_visible().ok();
     let minimized = window.is_minimized().ok();
-    if !should_notify_for_window_state(visible, minimized) {
+    if !should_notify_for_window_state(visible, minimized, notifications_enabled) {
         return;
     }
 
@@ -986,23 +988,73 @@ async fn colima_delete(
     result
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-struct MacosSettings {
-    launch_at_login: bool,
-    open_window_at_launch: bool,
+fn preferences_settings_path(store: &SettingsStore) -> Result<String, String> {
+    store
+        .path()
+        .map(|path| path.to_string_lossy().into_owned())
+        .ok_or_else(|| "Could not resolve the app settings directory.".to_string())
+}
+
+fn read_launch_at_login(app: &AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|error| format!("Could not read the launch-at-login setting: {error}"))
 }
 
 #[tauri::command]
-fn get_macos_settings(app: AppHandle) -> Result<MacosSettings, String> {
-    let launch_at_login = app
-        .autolaunch()
-        .is_enabled()
-        .map_err(|error| format!("Could not read the launch-at-login setting: {error}"))?;
+fn get_preferences(app: AppHandle) -> Result<Preferences, String> {
+    let store = app.state::<SettingsStore>();
+    let settings_path = preferences_settings_path(store.inner())?;
+    let launch_at_login = read_launch_at_login(&app)?;
 
-    Ok(MacosSettings {
+    Ok(Preferences::from_settings(
+        &store.current(),
         launch_at_login,
-        open_window_at_launch: app.state::<SettingsStore>().current().open_window_at_launch,
-    })
+        settings_path,
+    ))
+}
+
+#[tauri::command]
+fn update_preferences(patch: PreferencesPatch, app: AppHandle) -> Result<Preferences, String> {
+    patch.validate()?;
+    let store = app.state::<SettingsStore>();
+    let settings_path = preferences_settings_path(store.inner())?;
+    let launch_at_login = read_launch_at_login(&app)?;
+    let updated = store.update_preferences(&patch)?;
+
+    Ok(Preferences::from_settings(
+        &updated,
+        launch_at_login,
+        settings_path,
+    ))
+}
+
+#[tauri::command]
+fn reset_preferences(app: AppHandle) -> Result<Preferences, String> {
+    let store = app.state::<SettingsStore>();
+    let settings_path = preferences_settings_path(store.inner())?;
+    let updated = store.reset_preferences()?;
+
+    // Launch at login is OS-managed and has to be disabled separately from
+    // the persisted prefs. The persisted reset happens first so its result is
+    // kept even if the autostart plugin reports an error; the error says so.
+    let autostart = app.autolaunch();
+    if let Err(error) = autostart.disable() {
+        return Err(format!(
+            "Preferences were reset, but launch at login could not be disabled: {error}"
+        ));
+    }
+    let launch_at_login = autostart.is_enabled().map_err(|error| {
+        format!(
+            "Preferences were reset and launch at login was disabled, but the launch-at-login setting could not be read: {error}"
+        )
+    })?;
+
+    Ok(Preferences::from_settings(
+        &updated,
+        launch_at_login,
+        settings_path,
+    ))
 }
 
 #[tauri::command]
@@ -1018,15 +1070,7 @@ fn set_launch_at_login(enabled: bool, app: AppHandle) -> Result<bool, String> {
         format!("Could not {verb} launch at login: {error}")
     })?;
 
-    autostart
-        .is_enabled()
-        .map_err(|error| format!("Could not read the launch-at-login setting: {error}"))
-}
-
-#[tauri::command]
-fn set_open_window_at_launch(enabled: bool, app: AppHandle) -> Result<bool, String> {
-    app.state::<SettingsStore>()
-        .set_open_window_at_launch(enabled)
+    read_launch_at_login(&app)
 }
 
 const COLIMA_INSTALL_URL: &str = "https://github.com/abiosoft/colima#installation";
@@ -1259,9 +1303,10 @@ pub fn run() {
             open_update_guide,
             open_kubernetes_guide,
             open_k3s_requirements,
-            get_macos_settings,
-            set_launch_at_login,
-            set_open_window_at_launch
+            get_preferences,
+            update_preferences,
+            reset_preferences,
+            set_launch_at_login
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1868,22 +1913,6 @@ mod tests {
         assert_eq!(
             tray_tooltip("dev", "Unavailable"),
             "Colima Manager — dev: Unavailable"
-        );
-    }
-
-    #[test]
-    fn macos_settings_serialize_with_snake_case_fields() {
-        let settings = MacosSettings {
-            launch_at_login: true,
-            open_window_at_launch: false,
-        };
-
-        assert_eq!(
-            serde_json::to_value(settings).unwrap(),
-            serde_json::json!({
-                "launch_at_login": true,
-                "open_window_at_launch": false
-            })
         );
     }
 }
