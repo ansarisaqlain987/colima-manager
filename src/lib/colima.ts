@@ -6,6 +6,43 @@ export interface ColimaStatus {
   disk: string | null;
 }
 
+export interface ColimaProfile {
+  name: string;
+  status: string;
+  active: boolean;
+  arch: string | null;
+  cpu: number | null;
+  memory: string | null;
+  disk: string | null;
+  container_runtime: string | null;
+  kubernetes: boolean | null;
+}
+
+export interface ColimaProfileList {
+  profiles: ColimaProfile[];
+  selected_profile: string;
+}
+
+export type ColimaPathSource = 'colima_path' | 'path' | 'invalid_colima_path' | 'path_unavailable' | 'not_found';
+
+export interface ColimaExecutableInfo {
+  path: string | null;
+  source: ColimaPathSource;
+  colima_path_value: string | null;
+  error: string | null;
+}
+
+export interface ColimaDiagnostics {
+  app_version: string;
+  platform: string;
+  executable: ColimaExecutableInfo;
+  version: string | null;
+  version_error: string | null;
+  default_profile: ColimaProfile | null;
+  profiles_error: string | null;
+  selected_profile: string;
+}
+
 export interface ColimaStartArgs {
   profile?: string;
   cpu?: number;
@@ -16,8 +53,14 @@ export interface ColimaStartArgs {
   mount_type?: string;
 }
 
+export interface ColimaStopArgs {
+  profile?: string;
+}
+
 export type StatusState =
-  { kind: 'loading' } | { kind: 'ready'; status: ColimaStatus } | { kind: 'unavailable'; message: string };
+  | { kind: 'loading' }
+  | { kind: 'ready'; status: ColimaStatus; stale: boolean; error: string | null }
+  | { kind: 'unavailable'; message: string };
 
 export type Operation = 'start' | 'stop';
 
@@ -25,6 +68,17 @@ export interface OperationOutputEvent {
   action: Operation;
   stream: 'stdout' | 'stderr';
   line: string;
+}
+
+export interface OperationStartedEvent {
+  action: Operation;
+  profile: string;
+}
+
+export interface OperationFinishedEvent {
+  action: Operation;
+  profile: string;
+  success: boolean;
 }
 
 export const ONBOARDING_STORAGE_KEY = 'colima-manager:welcome-dismissed';
@@ -49,6 +103,12 @@ export const EMPTY_START_OPTIONS: StartOptions = {
   mountType: '',
 };
 
+export const PROFILE_PRESETS = [
+  { name: 'Lean', cpu: '2', memory: '2' },
+  { name: 'Balanced', cpu: '4', memory: '8' },
+  { name: 'Heavy', cpu: '6', memory: '16' },
+] as const;
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -61,24 +121,24 @@ export function parseStartArgs(options: StartOptions): ColimaStartArgs | null {
 
   if (options.cpu.trim()) {
     const cpu = Number(options.cpu);
-    if (!Number.isInteger(cpu) || cpu < 1) {
-      throw new Error('CPU must be a whole number of at least 1.');
+    if (!Number.isInteger(cpu) || cpu < 1 || cpu > 64) {
+      throw new Error('CPU must be a whole number between 1 and 64.');
     }
     args.cpu = cpu;
   }
 
   if (options.memory.trim()) {
     const memory = Number(options.memory);
-    if (!Number.isFinite(memory) || memory <= 0) {
-      throw new Error('Memory must be a number greater than 0.');
+    if (!Number.isFinite(memory) || memory <= 0 || memory > 512) {
+      throw new Error('Memory must be greater than 0 and at most 512 GiB.');
     }
     args.memory = memory;
   }
 
   if (options.disk.trim()) {
     const disk = Number(options.disk);
-    if (!Number.isInteger(disk) || disk < 1) {
-      throw new Error('Disk must be a whole number of at least 1 GB.');
+    if (!Number.isInteger(disk) || disk < 1 || disk > 8192) {
+      throw new Error('Disk must be a whole number between 1 and 8192 GiB.');
     }
     args.disk = disk;
   }
@@ -88,4 +148,144 @@ export function parseStartArgs(options: StartOptions): ColimaStartArgs | null {
   if (options.mountType) args.mount_type = options.mountType;
 
   return Object.keys(args).length > 0 ? args : null;
+}
+
+export function validateProfileName(value: string): string | null {
+  const name = value.trim();
+  if (!name) return 'Profile name is required.';
+  if ([...name].length > 64) return 'Profile name must be at most 64 characters.';
+  if ([...name].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+    return 'Profile name cannot contain control characters.';
+  }
+  if (name.startsWith('-')) return "Profile name cannot start with '-'.";
+  return null;
+}
+
+export function parseGibLabel(value: string | null): number | null {
+  if (!value) return null;
+  const match = value.trim().match(/^([\d.]+)\s*(B|KB|MB|GB)$/i);
+  if (!match) return null;
+
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount)) return null;
+
+  switch (match[2].toUpperCase()) {
+    case 'GB':
+      return amount;
+    case 'MB':
+      return amount / 1024;
+    case 'KB':
+      return amount / (1024 * 1024);
+    case 'B':
+      return amount / (1024 * 1024 * 1024);
+    default:
+      return null;
+  }
+}
+
+function gibInputValue(value: string | null): string {
+  const amount = parseGibLabel(value);
+  if (amount === null) return '';
+  return String(Number(amount.toFixed(2)));
+}
+
+export function startOptionsFromProfile(profile: ColimaProfile): StartOptions {
+  return {
+    ...EMPTY_START_OPTIONS,
+    cpu: profile.cpu === null ? '' : String(profile.cpu),
+    memory: gibInputValue(profile.memory),
+    disk: gibInputValue(profile.disk),
+    arch: profile.arch ?? '',
+    containerRuntime: profile.container_runtime ?? '',
+  };
+}
+
+export function isColimaMissingError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('colima executable not found') ||
+    lower.includes('colima is not installed') ||
+    lower.includes('colima_path') ||
+    lower.includes('path environment variable is not set')
+  );
+}
+
+function quoteForDisplay(value: string): string {
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : JSON.stringify(value);
+}
+
+export function formatStartCommandPreview(args: ColimaStartArgs): string {
+  const pieces = ['colima', 'start'];
+  const add = (flag: string, value: string | number) => {
+    pieces.push(flag, quoteForDisplay(String(value)));
+  };
+
+  if (args.profile) add('--profile', args.profile);
+  if (args.cpu !== undefined) add('--cpus', args.cpu);
+  if (args.memory !== undefined) add('--memory', args.memory);
+  if (args.disk !== undefined) add('--disk', args.disk);
+  if (args.arch) add('--arch', args.arch);
+  if (args.container_runtime) add('--runtime', args.container_runtime);
+  if (args.mount_type) add('--mount-type', args.mount_type);
+
+  return pieces.join(' ');
+}
+
+export function operationPhase(action: Operation, log: readonly string[]): string {
+  if (action === 'stop') return 'Stopping VM';
+
+  const text = log.join('\n').toLowerCase();
+  if (text.includes('kubernetes')) return 'Configuring Kubernetes';
+  if (text.includes('provision')) return 'Provisioning runtime';
+  if (text.includes('download') || text.includes('fetch')) return 'Preparing VM image';
+  if (text.includes('starting') || text.includes('boot')) return 'Starting VM';
+  return 'Starting VM';
+}
+
+const PATH_SOURCE_LABELS: Record<ColimaPathSource, string> = {
+  colima_path: 'COLIMA_PATH override',
+  path: 'PATH lookup',
+  invalid_colima_path: 'COLIMA_PATH (invalid)',
+  path_unavailable: 'PATH unavailable',
+  not_found: 'Not found',
+};
+
+export function colimaPathSourceLabel(source: ColimaPathSource): string {
+  return PATH_SOURCE_LABELS[source];
+}
+
+export function sanitizeDiagnosticText(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/((?:api[_-]?key|token|secret|password|passwd)\s*[=:]\s*)\S+/gi, '$1[redacted]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]+)\b/g, '[redacted]');
+}
+
+export function formatDiagnostics(diagnostics: ColimaDiagnostics | null, logLines: readonly string[]): string {
+  if (!diagnostics) return 'Colima Manager diagnostics\nDiagnostics are not available.';
+
+  const executable = diagnostics.executable;
+  const lines = [
+    `Colima Manager ${diagnostics.app_version}`,
+    `Platform: ${diagnostics.platform}`,
+    `Selected profile: ${diagnostics.selected_profile}`,
+    `Colima executable: ${executable.path ?? 'not found'}`,
+    `Executable source: ${colimaPathSourceLabel(executable.source)}`,
+    `COLIMA_PATH: ${executable.colima_path_value ?? 'not set'}`,
+    executable.error ? `Path error: ${executable.error}` : null,
+    `Colima version: ${diagnostics.version ?? 'unavailable'}`,
+    diagnostics.version_error ? `Version error: ${diagnostics.version_error}` : null,
+    `Default profile: ${
+      diagnostics.default_profile
+        ? `${diagnostics.default_profile.name} — ${diagnostics.default_profile.status}`
+        : 'not available'
+    }`,
+    diagnostics.profiles_error ? `Profile list error: ${diagnostics.profiles_error}` : null,
+    '',
+    'Recent operation log:',
+    logLines.length > 0 ? logLines.join('\n') : '(none)',
+  ];
+
+  return sanitizeDiagnosticText(lines.filter((line): line is string => line !== null).join('\n'));
 }

@@ -1,6 +1,6 @@
 # Project structure and code placement
 
-**Snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
+**Snapshot:** 2026-12-26, based on `main` @ `f9af90d`.
 
 ## Directory tree (tracked files)
 
@@ -14,6 +14,12 @@
 ├── docs/                      # This developer documentation
 ├── public/favicon.svg          # Product favicon served at the site root
 ├── src/                       # React frontend
+│   ├── components/
+│   │   ├── ActivityPanel.tsx
+│   │   ├── HealthPanel.tsx
+│   │   ├── ProfileSwitcher.tsx
+│   │   └── StartOptionsFields.tsx
+│   ├── fixtures/colima-list.json
 │   ├── fixtures/colima-status.json
 │   ├── hooks/useColima.ts
 │   ├── lib/colima.ts
@@ -58,16 +64,17 @@
 | Path                                                    | Responsibility                                                                                                    |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `src/main.tsx`                                          | React entry point; mounts `<App />` in `StrictMode`.                                                              |
-| `src/App.tsx`                                           | Dashboard UI: status card, error alert, start-options form, onboarding card.                                      |
-| `src/hooks/useColima.ts`                                | Status/action state machine, Tauri invokes/events, polling, last-checked time.                                    |
-| `src/lib/colima.ts`                                     | Shared frontend types and start-options parsing.                                                                  |
-| `src/App.test.tsx`, `src/lib/colima.test.ts`            | Vitest/React Testing Library coverage for UI state, refresh behavior, onboarding, and option parsing.             |
-| `src/test/setup.ts`, `src/fixtures/colima-status.json`  | DOM matcher setup and the shared Rust/TypeScript status contract fixture.                                         |
+| `src/App.tsx`                                           | Dashboard composition: profiles, status, setup, onboarding, error/activity/health wiring.                         |
+| `src/components/`                                       | `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`, and `ActivityPanel` presentational components.            |
+| `src/hooks/useColima.ts`                                | Status/profile/diagnostic state, operations, cancellation, polling, events, and last-checked time.                |
+| `src/lib/colima.ts`                                     | Shared types and pure helpers for start forms, operation phases, diagnostics, and redaction.                      |
+| `src/App.test.tsx`, `src/lib/colima.test.ts`            | Vitest/RTL coverage for profiles, diagnostics, refresh/cancel, UI state, onboarding, and helpers.                 |
+| `src/test/setup.ts`, `src/fixtures/`                    | DOM matcher setup; captured status/list contract fixtures.                                                        |
 | `src/App.css`                                           | All component styles and light/dark colour rules.                                                                 |
 | `public/favicon.svg`                                    | Product favicon referenced by `index.html`.                                                                       |
 | `src-tauri/src/main.rs`                                 | Native entry: `fix_path_env::fix()`, then calls the library. Keep it a tiny bootstrap.                            |
-| `src-tauri/src/cli.rs`                                  | Pure Colima helpers: status parsing/formatting, executable lookup, argument validation/builders, and option DTOs. |
-| `src-tauri/src/lib.rs`                                  | Tauri builder, commands, operation guard and runner, tray, and window events.                                     |
+| `src-tauri/src/cli.rs`                                  | Pure Colima helpers: status/profile parsing, path inspection, argument validation/builders, and option DTOs.      |
+| `src-tauri/src/lib.rs`                                  | Tauri builder, commands, selected-profile state, operation guard/runner/cancel, diagnostics, tray, window events. |
 | `src-tauri/tauri.conf.json`                             | App identity, window config, CSP, dev/build hooks, bundle targets/icons.                                          |
 | `src-tauri/capabilities/default.json`                   | Tauri permissions for the `main` window (`core:default`).                                                         |
 | `src-tauri/Info.plist`                                  | macOS bundle metadata; sets `LSUIElement` so the app has no Dock icon.                                            |
@@ -134,9 +141,9 @@ mix a refactor with a behaviour change unless the task needs it.
   existing code does.
 - The backend owns all `colima` interaction. The React layer must not spawn
   processes or access the filesystem directly.
-- Keep shared fields in sync with the TypeScript interface in
-  `src/lib/colima.ts` (currently `ColimaStatus`) and the shared fixture used by
-  both contract tests.
+- Keep shared fields in sync with the TypeScript interfaces in
+  `src/lib/colima.ts` (`ColimaStatus`, `ColimaProfile`, diagnostics) and the
+  shared fixtures used by both sides' tests.
 
 `src-tauri/src/cli.rs` holds the pure Colima parsing/argument layer. If
 `lib.rs` grows further, introduce focused sibling modules (for example
@@ -145,14 +152,15 @@ document in the same change.
 
 ### Frontend placement rules
 
-- `src/App.tsx` renders the UI and owns small view-state concerns (form values and
-  onboarding visibility). Data loading, operations, polling, and events belong
-  in `src/hooks/useColima.ts`; shared types and pure start-option parsing belong
-  in `src/lib/colima.ts`.
-- `src/hooks/` exists; `src/components/` does not yet. If extracting reusable
-  React components, use `src/components/` and PascalCase files.
+- `src/App.tsx` composes the UI and owns small view-state concerns (form values,
+  new-profile visibility, onboarding). Data loading, operations, polling, and
+  events belong in `src/hooks/useColima.ts`; shared types and pure helpers
+  belong in `src/lib/colima.ts`.
+- Reusable view pieces already live in `src/components/` (PascalCase files).
 - Use `invoke` from `@tauri-apps/api/core` only; the command names are
-  `get_colima_status`, `colima_start`, `colima_stop`, and `open_install_guide`.
+  `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
+  `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
+  `open_install_guide`, and `open_update_guide`.
 - Keep visual styles in `App.css` unless a new component brings its own CSS
   module; do not add global CSS that shadows existing classes.
 - Preserve the `prefers-color-scheme: dark` rules for new UI.

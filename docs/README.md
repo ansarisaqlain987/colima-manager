@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
+**Documentation snapshot:** 2026-12-26, based on `main` @ `f9af90d`.
 
 ## Read in this order
 
@@ -33,15 +33,20 @@ belongs, and what to run after making a change.
   [Colima](https://github.com/colima-dev/colima) VM.
 - Built with **Tauri 2**: a React 19 + TypeScript 5.8 + Vite 7 frontend in
   `src/`, and a Rust backend in `src-tauri/`.
-- The frontend invokes four Rust/Tauri commands: `get_colima_status`,
-  `colima_start`, `colima_stop`, and `open_install_guide`. The backend runs the
-  user's `colima` CLI and returns plain status data or an error string.
+- The frontend invokes profile, diagnostics, operation, and guide commands:
+  `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
+  `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
+  `open_install_guide`, and `open_update_guide`. The backend runs the user's
+  `colima` CLI and returns typed status/profile data or error detail strings.
 - It is an accessory app (`LSUIElement`): it has no Dock icon and lives in the
   menu bar. The first launch shows its window; later launches start hidden,
   and the tray menu's **Open App** item shows the window again. Closing the
   window hides it.
-- The Start options form supports a profile and other start settings; status,
-  stop, and tray actions still target the default Colima profile.
+- It manages multiple Colima profiles: a selected profile drives status,
+  start/stop, and tray actions and survives restart. The UI includes a
+  new-profile flow, prefilled start options and presets, live refresh with a
+  stale state, an activity drawer with cancellation, and a health/diagnostics
+  panel.
 - Rust and Vitest tests, including a shared Rust↔TypeScript status fixture,
   run through `pnpm verify`. See [development.md](development.md#testing).
 

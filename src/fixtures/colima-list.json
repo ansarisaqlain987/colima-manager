@@ -1,0 +1,2 @@
+{"name":"default","status":"Stopped","arch":"aarch64","cpus":2,"memory":2147483648,"disk":107374182400,"runtime":"docker"}
+{"name":"docker","status":"Stopped","arch":"aarch64","cpus":2,"memory":2147483648,"disk":21474836480}

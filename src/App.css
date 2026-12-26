@@ -851,3 +851,502 @@ body {
     transform: none;
   }
 }
+
+.profiles-card,
+.new-profile-card,
+.setup-card,
+.health-panel {
+  margin-bottom: 1.25rem;
+  padding: 1.1rem 1.25rem;
+  border-radius: 16px;
+  color: #1a1a1a;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12);
+}
+
+.profiles-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.profiles-header h2,
+.new-profile-card h2,
+.setup-card h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+
+.profile-new-button {
+  flex: none;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8rem;
+}
+
+.profile-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.6rem;
+}
+
+.profile-card {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+
+.profile-card input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.profile-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.025);
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+
+.profile-card.selected .profile-card-body {
+  border-color: #4338ca;
+  background: rgba(67, 56, 202, 0.06);
+  box-shadow: 0 0 0 2px rgba(67, 56, 202, 0.2);
+}
+
+.profile-card input:focus-visible + .profile-card-body {
+  outline: 3px solid #4338ca;
+  outline-offset: 2px;
+}
+
+.profile-card input:disabled + .profile-card-body {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.profile-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.profile-name {
+  font-size: 0.95rem;
+}
+
+.profile-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.profile-state.running {
+  color: #166534;
+  background: rgba(22, 163, 74, 0.15);
+}
+
+.profile-state.stopped {
+  color: #4b5563;
+  background: rgba(107, 114, 128, 0.15);
+}
+
+.profile-meta {
+  color: #5a5a5a;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.profiles-empty {
+  margin: 0;
+  color: #5a5a5a;
+  font-size: 0.875rem;
+}
+
+.new-profile-hint,
+.start-current {
+  color: #5a5a5a;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.new-profile-hint {
+  margin: 0.4rem 0 0.75rem;
+  font-size: 0.875rem;
+}
+
+.start-options-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-top: 0.75rem;
+}
+
+.option-field-wide {
+  grid-column: 1 / -1;
+}
+
+.preset-label,
+.options-group-title {
+  display: block;
+  margin-bottom: 0.4rem;
+  color: #5a5a5a;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.preset-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.preset-button {
+  display: flex;
+  flex: initial;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #d4d4d4;
+  border-radius: 10px;
+  color: #1a1a1a;
+  background: #fff;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.preset-button:hover {
+  border-color: #4338ca;
+}
+
+.preset-button strong {
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.preset-button span {
+  color: #5a5a5a;
+  font-size: 0.7rem;
+}
+
+.options-warning {
+  margin: 0.6rem 0 0;
+  color: #7c2d12;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.start-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(67, 56, 202, 0.06);
+}
+
+.start-preview-label {
+  color: #4338ca;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.start-preview code {
+  color: #333;
+  font:
+    0.75rem/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.new-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.new-profile-actions .btn {
+  flex: 1;
+}
+
+.setup-card h2 {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+}
+
+.setup-card p {
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.setup-command {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.05);
+  font-size: 0.8rem;
+}
+
+.setup-actions,
+.health-actions,
+.activity-log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.setup-actions {
+  margin-top: 1rem;
+}
+
+.setup-actions .btn,
+.health-actions .btn {
+  flex: none;
+}
+
+.stale-label {
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  color: #92400e;
+  background: #fef3c7;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.stale-detail {
+  padding: 0.65rem 2rem;
+  border-top: 1px solid rgba(245, 158, 11, 0.2);
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.12);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.updating-indicator {
+  margin-left: 0.75rem;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 0.8rem;
+}
+
+.health-body {
+  margin-top: 0.75rem;
+}
+
+.health-panel summary {
+  color: #555;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.health-grid div {
+  min-width: 0;
+}
+
+.health-grid dt {
+  color: #5a5a5a;
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.health-grid dd {
+  margin: 0.15rem 0 0;
+  color: #1a1a1a;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.health-loading,
+.health-detail,
+.health-error {
+  margin: 0.5rem 0;
+  color: #5a5a5a;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.health-error {
+  color: #b91c1c;
+}
+
+.health-actions {
+  margin-top: 0.75rem;
+}
+
+.health-actions .btn {
+  padding: 0.4rem 0.75rem;
+  font-size: 0.8rem;
+}
+
+.activity-log-actions {
+  margin: 0.5rem 0;
+}
+
+.activity-waiting,
+.operation-phase,
+.cancel-warning {
+  margin: 0.5rem 0;
+  color: #5a5a5a;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.cancel-warning {
+  color: #7c2d12;
+}
+
+.activity-cancel {
+  flex: none;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .profiles-card,
+  .new-profile-card,
+  .setup-card,
+  .health-panel {
+    color: #e8e8e8;
+    background: rgba(30, 30, 50, 0.95);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+  }
+
+  .profiles-header h2,
+  .new-profile-card h2,
+  .setup-card h2 {
+    color: #f0f0f0;
+  }
+
+  .profile-card-body {
+    border-color: #444;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .profile-card.selected .profile-card-body {
+    border-color: #a5b4fc;
+    background: rgba(165, 180, 252, 0.08);
+    box-shadow: 0 0 0 2px rgba(165, 180, 252, 0.2);
+  }
+
+  .profile-state.running {
+    color: #86efac;
+    background: rgba(74, 222, 128, 0.15);
+  }
+
+  .profile-state.stopped {
+    color: #cbd5e1;
+    background: rgba(148, 163, 184, 0.15);
+  }
+
+  .profile-meta,
+  .profiles-empty,
+  .new-profile-hint,
+  .start-current,
+  .preset-label,
+  .options-group-title,
+  .health-panel summary,
+  .health-grid dt,
+  .health-loading,
+  .health-detail,
+  .activity-waiting,
+  .operation-phase {
+    color: #bbb;
+  }
+
+  .preset-button {
+    border-color: #444;
+    color: #eee;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .preset-button span {
+    color: #bbb;
+  }
+
+  .start-preview {
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .start-preview-label {
+    color: #a5b4fc;
+  }
+
+  .start-preview code,
+  .health-grid dd {
+    color: #ddd;
+  }
+
+  .options-warning,
+  .cancel-warning {
+    color: #fcd34d;
+  }
+
+  .setup-command {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .stale-label {
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.2);
+  }
+
+  .stale-detail {
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.1);
+  }
+
+  .health-error {
+    color: #fca5a5;
+  }
+}
+
+@media (max-width: 560px) {
+  .profile-list,
+  .health-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .stale-detail {
+    padding: 0.65rem 1.25rem;
+  }
+}

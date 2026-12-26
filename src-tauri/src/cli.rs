@@ -31,30 +31,91 @@ struct ColimaStatusJson {
     disk: Option<i64>,
 }
 
-fn resolve_colima_path() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("COLIMA_PATH") {
-        let path = PathBuf::from(path);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColimaPathSource {
+    ColimaPath,
+    Path,
+    InvalidColimaPath,
+    PathUnavailable,
+    NotFound,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ColimaExecutableInfo {
+    pub path: Option<String>,
+    pub source: ColimaPathSource,
+    pub colima_path_value: Option<String>,
+    pub error: Option<String>,
+}
+
+fn colima_executable_info() -> ColimaExecutableInfo {
+    if let Some(raw) = env::var_os("COLIMA_PATH") {
+        let raw_text = raw.to_string_lossy().into_owned();
+        let path = PathBuf::from(raw);
         return if path.is_file() {
-            Ok(path)
+            ColimaExecutableInfo {
+                path: Some(path.to_string_lossy().into_owned()),
+                source: ColimaPathSource::ColimaPath,
+                colima_path_value: Some(raw_text),
+                error: None,
+            }
         } else {
-            Err(format!(
-                "COLIMA_PATH is set but does not point to a valid executable: {}",
-                path.display()
-            ))
+            ColimaExecutableInfo {
+                path: None,
+                source: ColimaPathSource::InvalidColimaPath,
+                error: Some(format!(
+                    "COLIMA_PATH is set but does not point to a valid executable: {}",
+                    path.display()
+                )),
+                colima_path_value: Some(raw_text),
+            }
         };
     }
 
-    let path_env =
-        env::var_os("PATH").ok_or_else(|| "PATH environment variable is not set.".to_string())?;
+    let Some(path_env) = env::var_os("PATH") else {
+        return ColimaExecutableInfo {
+            path: None,
+            source: ColimaPathSource::PathUnavailable,
+            colima_path_value: None,
+            error: Some("PATH environment variable is not set.".to_string()),
+        };
+    };
 
     for dir in env::split_paths(&path_env) {
         let candidate = dir.join("colima");
         if candidate.is_file() {
-            return Ok(candidate);
+            return ColimaExecutableInfo {
+                path: Some(candidate.to_string_lossy().into_owned()),
+                source: ColimaPathSource::Path,
+                colima_path_value: None,
+                error: None,
+            };
         }
     }
 
-    Err("Colima executable not found in PATH. Install Colima or set COLIMA_PATH.".to_string())
+    ColimaExecutableInfo {
+        path: None,
+        source: ColimaPathSource::NotFound,
+        colima_path_value: None,
+        error: Some(
+            "Colima executable not found in PATH. Install Colima or set COLIMA_PATH.".to_string(),
+        ),
+    }
+}
+
+pub(crate) fn inspect_colima_path() -> ColimaExecutableInfo {
+    colima_executable_info()
+}
+
+fn resolve_colima_path() -> Result<PathBuf, String> {
+    let info = colima_executable_info();
+    match info.path {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => Err(info
+            .error
+            .unwrap_or_else(|| "Colima executable not found in PATH.".to_string())),
+    }
 }
 
 pub(crate) fn build_colima_command() -> Result<Command, String> {
@@ -127,6 +188,7 @@ pub(crate) fn is_colima_missing_error(error: &str) -> bool {
     error.contains("colima executable not found")
         || error.contains("colima is not installed")
         || error.contains("colima_path")
+        || error.contains("path environment variable is not set")
 }
 
 fn validate_choice(
@@ -229,4 +291,93 @@ pub(crate) struct ColimaStartArgs {
 pub(crate) struct ColimaStopArgs {
     #[serde(default)]
     pub(crate) profile: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ColimaProfile {
+    pub name: String,
+    pub status: String,
+    pub active: bool,
+    pub arch: Option<String>,
+    pub cpu: Option<usize>,
+    pub memory: Option<String>,
+    pub disk: Option<String>,
+    pub container_runtime: Option<String>,
+    pub kubernetes: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct ColimaProfileJson {
+    name: String,
+    status: Option<String>,
+    arch: Option<String>,
+    cpus: Option<i64>,
+    memory: Option<i64>,
+    disk: Option<i64>,
+    runtime: Option<String>,
+    kubernetes: Option<bool>,
+}
+
+fn positive_usize(value: Option<i64>) -> Option<usize> {
+    value
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0)
+}
+
+fn formatted_bytes(value: Option<i64>) -> Option<String> {
+    value
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .map(format_bytes)
+}
+
+impl ColimaProfileJson {
+    fn into_profile(self) -> ColimaProfile {
+        let status = sanitize_string_arg(self.status).unwrap_or_else(|| "Unknown".to_string());
+        let active = status.eq_ignore_ascii_case("running");
+
+        ColimaProfile {
+            name: self.name,
+            status,
+            active,
+            arch: sanitize_string_arg(self.arch),
+            cpu: positive_usize(self.cpus),
+            memory: formatted_bytes(self.memory),
+            disk: formatted_bytes(self.disk),
+            container_runtime: sanitize_string_arg(self.runtime),
+            kubernetes: self.kubernetes,
+        }
+    }
+}
+
+pub(crate) fn parse_profile_list_json(json: &str) -> Result<Vec<ColimaProfile>, String> {
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if trimmed.starts_with('[') {
+        let profiles: Vec<ColimaProfileJson> = serde_json::from_str(trimmed)
+            .map_err(|error| format!("Could not parse Colima profile list: {error}"))?;
+        return Ok(profiles
+            .into_iter()
+            .map(ColimaProfileJson::into_profile)
+            .collect());
+    }
+
+    trimmed
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            serde_json::from_str::<ColimaProfileJson>(line)
+                .map(ColimaProfileJson::into_profile)
+                .map_err(|error| {
+                    format!(
+                        "Could not parse Colima profile list line {}: {error}",
+                        index + 1
+                    )
+                })
+        })
+        .collect()
 }

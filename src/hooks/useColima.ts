@@ -2,12 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
+  type ColimaDiagnostics,
+  type ColimaProfile,
+  type ColimaProfileList,
   type ColimaStartArgs,
   type ColimaStatus,
+  type ColimaStopArgs,
   type Operation,
   type OperationOutputEvent,
   type StatusState,
   errorMessage,
+  isColimaMissingError,
 } from '../lib/colima';
 
 export const STATUS_REFRESH_INTERVAL_MS = 10_000;
@@ -15,59 +20,168 @@ const MAX_OPERATION_LOG_LINES = 400;
 
 export function useColima() {
   const [statusState, setStatusState] = useState<StatusState>({ kind: 'loading' });
+  const [profiles, setProfiles] = useState<ColimaProfile[]>([]);
+  const [selectedProfile, setSelectedProfile] = useState('default');
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [operationStartedAt, setOperationStartedAt] = useState<number | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
   const [operationLog, setOperationLog] = useState<string[]>([]);
+  const [diagnostics, setDiagnostics] = useState<ColimaDiagnostics | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const requestVersion = useRef(0);
+  const diagnosticsVersion = useRef(0);
   const actionInFlight = useRef(false);
+  const selectedProfileRef = useRef('default');
 
   const refreshStatus = useCallback(async () => {
     const request = ++requestVersion.current;
+    setRefreshing(true);
+    let selectionChanged = false;
 
     try {
-      const status = await invoke<ColimaStatus>('get_colima_status');
+      const listing = await invoke<ColimaProfileList>('list_colima_profiles');
       if (request !== requestVersion.current) return;
-      setStatusState({ kind: 'ready', status });
+      selectionChanged = listing.selected_profile !== selectedProfileRef.current;
+      selectedProfileRef.current = listing.selected_profile;
+      setProfiles(listing.profiles);
+      setSelectedProfile(listing.selected_profile);
+
+      if (listing.profiles.length === 0) {
+        setStatusState({
+          kind: 'ready',
+          status: {
+            active: false,
+            container_runtime: null,
+            cpu: null,
+            memory: null,
+            disk: null,
+          },
+          stale: false,
+          error: null,
+        });
+        setLastChecked(new Date());
+        return;
+      }
+
+      const status = await invoke<ColimaStatus>('get_colima_status', {
+        profile: listing.selected_profile,
+      });
+      if (request !== requestVersion.current) return;
+      setStatusState({ kind: 'ready', status, stale: false, error: null });
       setLastChecked(new Date());
     } catch (error) {
       if (request !== requestVersion.current) return;
-      setStatusState({ kind: 'unavailable', message: errorMessage(error) });
+      const message = errorMessage(error);
+      const missingColima = isColimaMissingError(message);
+      setStatusState((previous) =>
+        !missingColima && !selectionChanged && previous.kind === 'ready'
+          ? { ...previous, stale: true, error: message }
+          : { kind: 'unavailable', message },
+      );
       setLastChecked(new Date());
+    } finally {
+      if (request === requestVersion.current) setRefreshing(false);
     }
   }, []);
+
+  const refreshDiagnostics = useCallback(async () => {
+    const request = ++diagnosticsVersion.current;
+    setDiagnosticsLoading(true);
+
+    try {
+      const next = await invoke<ColimaDiagnostics>('get_diagnostics');
+      if (request !== diagnosticsVersion.current) return;
+      setDiagnostics(next);
+      setDiagnosticsError(null);
+    } catch (error) {
+      if (request !== diagnosticsVersion.current) return;
+      setDiagnosticsError(errorMessage(error));
+    } finally {
+      if (request === diagnosticsVersion.current) setDiagnosticsLoading(false);
+    }
+  }, []);
+
+  const recheck = useCallback(async () => {
+    await Promise.all([refreshStatus(), refreshDiagnostics()]);
+  }, [refreshStatus, refreshDiagnostics]);
 
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus]);
 
+  useEffect(() => {
+    void refreshDiagnostics();
+  }, [refreshDiagnostics]);
+
+  const selectProfile = useCallback(
+    async (profile: string) => {
+      if (actionInFlight.current || operation !== null || profile === selectedProfile) return;
+
+      requestVersion.current += 1;
+      try {
+        await invoke('set_selected_profile', { profile });
+        await refreshStatus();
+        void refreshDiagnostics();
+      } catch (error) {
+        setRefreshing(false);
+        setActionError(errorMessage(error));
+      }
+    },
+    [operation, selectedProfile, refreshStatus, refreshDiagnostics],
+  );
+
   const runAction = useCallback(
-    async (action: Operation, args?: ColimaStartArgs) => {
-      if (actionInFlight.current) return;
+    async (action: Operation, args?: ColimaStartArgs | ColimaStopArgs): Promise<boolean> => {
+      if (actionInFlight.current) return false;
 
       actionInFlight.current = true;
       requestVersion.current += 1;
       setOperation(action);
+      setOperationStartedAt(Date.now());
+      setCancelling(false);
       setActionError(null);
       setOperationLog([]);
 
+      let succeeded = false;
       try {
         if (action === 'start') {
           if (args) await invoke('colima_start', { args });
           else await invoke('colima_start');
         } else {
-          await invoke('colima_stop');
+          if (args) await invoke('colima_stop', { args });
+          else await invoke('colima_stop');
         }
+        succeeded = true;
       } catch (error) {
         setActionError(errorMessage(error));
       } finally {
         await refreshStatus();
+        void refreshDiagnostics();
         actionInFlight.current = false;
         setOperation(null);
+        setOperationStartedAt(null);
+        setCancelling(false);
       }
+
+      return succeeded;
     },
-    [refreshStatus],
+    [refreshStatus, refreshDiagnostics],
   );
+
+  const cancelOperation = useCallback(async () => {
+    if (operation === null || cancelling) return;
+
+    try {
+      const accepted = await invoke<boolean>('cancel_colima_operation');
+      if (accepted) setCancelling(true);
+    } catch (error) {
+      setActionError(errorMessage(error));
+    }
+  }, [operation, cancelling]);
 
   useEffect(() => {
     if (operation !== null) return;
@@ -92,6 +206,8 @@ export function useColima() {
     let unlistenStatus: (() => void) | undefined;
     let unlistenError: (() => void) | undefined;
     let unlistenOutput: (() => void) | undefined;
+    let unlistenStarted: (() => void) | undefined;
+    let unlistenFinished: (() => void) | undefined;
 
     void listen('colima-status-changed', () => {
       void refreshStatus();
@@ -125,11 +241,31 @@ export function useColima() {
       })
       .catch(() => undefined);
 
+    void listen('colima-operation-started', () => {
+      if (!actionInFlight.current) void refreshStatus();
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenStarted = unlisten;
+      })
+      .catch(() => undefined);
+
+    void listen('colima-operation-finished', () => {
+      if (!actionInFlight.current) void refreshStatus();
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenFinished = unlisten;
+      })
+      .catch(() => undefined);
+
     return () => {
       disposed = true;
       unlistenStatus?.();
       unlistenError?.();
       unlistenOutput?.();
+      unlistenStarted?.();
+      unlistenFinished?.();
     };
   }, [refreshStatus]);
 
@@ -142,17 +278,37 @@ export function useColima() {
       setActionError(errorMessage(error));
     }
   }, []);
+  const openUpdateGuide = useCallback(async () => {
+    try {
+      await invoke('open_update_guide');
+    } catch (error) {
+      setActionError(errorMessage(error));
+    }
+  }, []);
 
   return {
     statusState,
+    profiles,
+    selectedProfile,
+    refreshing,
     operation,
+    operationStartedAt,
+    cancelling,
     actionError,
     lastChecked,
     operationLog,
+    diagnostics,
+    diagnosticsError,
+    diagnosticsLoading,
     refreshStatus,
+    refreshDiagnostics,
+    recheck,
+    selectProfile,
     runAction,
+    cancelOperation,
     dismissActionError,
     reportActionError,
     openInstallGuide,
+    openUpdateGuide,
   };
 }

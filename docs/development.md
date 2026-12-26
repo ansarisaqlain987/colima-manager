@@ -1,6 +1,6 @@
 # Development
 
-**Snapshot:** 2026-12-25, based on `main` @ `b4eba9b`.
+**Snapshot:** 2026-12-26, based on `main` @ `f9af90d`.
 
 This is the day-to-day guide for running, changing, and checking Colima
 Manager. Commands use **pnpm**; do not substitute npm or yarn.
@@ -153,24 +153,28 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 At this snapshot:
 
 - Rust unit tests in `src-tauri/src/lib.rs` cover status JSON parsing and
-  formatting, error classification, start-argument validation, failure and
-  timeout message formatting, the operation guard, subprocess stream capture
-  and timeout handling, and the shared status fixture. Run them with
+  formatting, profile-list parsing, error classification, start-argument
+  validation, failure/timeout/cancellation messages, the operation guard,
+  subprocess stream capture, timeout/cancel handling, and shared fixtures. Run
+  them with
   `cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features`.
 - Frontend tests use Vitest and React Testing Library:
-  `src/App.test.tsx` covers the status/action UI, auto-refresh, tray errors,
-  onboarding, start options, live regions, and the streamed activity log;
-  `src/lib/colima.test.ts` covers option parsing and the type-key contract.
+  `src/App.test.tsx` covers profiles, new-profile flow, selected status,
+  auto-refresh/stale states, tray errors, onboarding, start options/presets,
+  diagnostics, cancellation, live regions, and the activity log;
+  `src/lib/colima.test.ts` covers helpers and the type-key contract.
   `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
   matchers. Run `pnpm test` or `pnpm test:watch`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
   Rust serialization test and the TypeScript key test both read it.
+  `src/fixtures/colima-list.json` is the captured `colima list --json` fixture
+  used by the Rust profile parser test.
 - Both suites are part of `pnpm verify`, so the Dockerfile/CI and pre-commit
   hook run them.
 
-Place new tests beside the module they cover and update the shared fixture if
-the `ColimaStatus` shape changes. Document any new test command in the table
-and full baseline above.
+Place new tests beside the module they cover and update the shared fixtures if
+the `ColimaStatus` or list shape changes. Document any new test command in the
+table and full baseline above.
 
 ### Manual verification checklist
 
@@ -181,18 +185,27 @@ When changing runtime behaviour, verify in `pnpm tauri dev`:
    shows/focuses the window.
 2. Status renders correctly for a stopped and a running VM, including missing
    detail values.
-3. Start options accept values and validation errors are visible.
-4. Start and Stop keep controls disabled until the post-action refresh
-   completes, then show the refreshed state. Start/stop output appears in the
-   Activity log and **Copy log** works.
-5. A failure is persistent and dismissible and includes exit/stream detail; a
-   missing CLI shows Unavailable with the installation guide.
-6. Window focus, visibility, the 10-second poll, and tray actions keep the
+3. Multiple profiles appear with all list fields; switching changes the
+   dashboard, and the selection survives a restart and drives tray actions.
+4. **New profile** creates and starts a named profile using the shared
+   start-options form.
+5. Start options are prefilled from the selected profile; presets, remembered
+   values, command preview, disk-growth validation, and fixed arch/runtime
+   behavior are visible.
+6. Start and Stop keep controls disabled until the post-action refresh
+   completes. Activity shows phase, elapsed time, log tail, Copy log, and a
+   warned Cancel operation.
+7. A failure is persistent/dismissible with exit/stream detail; a failed
+   refresh marks prior data Stale; a missing CLI or bad COLIMA_PATH shows a
+   dedicated setup panel.
+8. Health and diagnostics shows path/source, version, default profile,
+   platform, Re-check, Copy diagnostics, and install/update links.
+9. Window focus, visibility, the 10-second poll, and tray actions keep the
    window and tray in sync; tray failures bring the window forward with the
    error.
-7. Closing the window hides it; the tray remains available.
-8. Light and dark appearances remain readable; a narrow window does not
-   overflow, and reduced-motion preferences disable the animations.
+10. Closing the window hides it; the tray remains available.
+11. Light and dark appearances remain readable; a narrow window does not
+    overflow, and reduced-motion preferences disable the animations.
 
 `colima start`, `colima stop`, and related actions change local VM state and can
 take minutes. Do not run them as part of an automated or casual test unless
@@ -216,7 +229,7 @@ state, or ask the user.
 
 | Symptom                                                 | Check                                                                                                                                    |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| App window is not visible after `pnpm tauri dev`        | This is expected; use the menu-bar tray → **Open App**.                                                                                  |
+| App window is not visible after `pnpm tauri dev`        | Expected after the first launch; use the menu-bar tray → **Open App**. A fresh first run should show the window.                         |
 | `colima` not found when launched from Finder/app bundle | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`. |
 | Vite fails with "Port 1420 is already in use"           | Free the port or stop the other dev server; the port is strict by design.                                                                |
 | `pnpm lint:check` cannot create a `pnpm dlx` cache      | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                             |

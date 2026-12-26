@@ -2,6 +2,10 @@
 
 A desktop application for managing [Colima](https://github.com/colima-dev/colima) built with Tauri 2, React 19, TypeScript, and Rust.
 
+Features include multi-profile management, start configuration with presets,
+auto-refreshing status, streamed operation logs with cancellation, and
+first-run/diagnostics guidance.
+
 > Before making any changes, read `AGENTS.md` for repository conventions and
 > workflow, then use the [developer documentation](docs/README.md) for
 > architecture, code placement, and development checks.
