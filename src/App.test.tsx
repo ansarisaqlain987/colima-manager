@@ -1425,7 +1425,7 @@ describe('Kubernetes failure guidance', () => {
     expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
   });
 
-  it('shows memory guidance from the operation log and clears it when a new action starts', async () => {
+  it('shows memory guidance from the failed start output and clears it when a new action starts', async () => {
     render(<App />);
     await waitForStatus('Stopped');
     const pendingStart = deferred<void>();
@@ -1439,7 +1439,9 @@ describe('Kubernetes failure guidance', () => {
       line: 'Out of memory: Killed process 123 (k3s)',
     });
     await act(async () => {
-      pendingStart.reject(new Error('error starting kubernetes: exit status 1'));
+      pendingStart.reject(
+        new Error('Colima start failed with exit code 1.\nstderr:\nOut of memory: Killed process 123 (k3s)'),
+      );
       await Promise.resolve();
     });
 
@@ -1496,6 +1498,37 @@ describe('Kubernetes failure guidance', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('address already in use');
+    expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
+  });
+
+  it('does not reuse stale operation-log lines for a later validation error', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    const pendingStart = deferred<void>();
+    handlers.colima_start = () => pendingStart.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    await waitFor(() => expect(listeners.has('colima-operation-output')).toBe(true));
+    emit('colima-operation-output', {
+      action: 'start',
+      stream: 'stderr',
+      line: 'error starting kubernetes: exit status 1',
+    });
+    await act(async () => {
+      pendingStart.reject(new Error('error starting kubernetes: exit status 1'));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('region', { name: 'Kubernetes start troubleshooting' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Start options'));
+    fireEvent.change(screen.getByLabelText('CPUs'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('CPU must be a whole number between 1 and 64.');
+    expect(screen.getByLabelText('Operation output')).toHaveTextContent('error starting kubernetes: exit status 1');
     expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
   });
 });

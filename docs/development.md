@@ -265,10 +265,11 @@ items that need a built `.app` are called out at the end of the checklist:
     Dialogs close after the action result.
 12. A failure is persistent/dismissible with exit/stream detail; a failed
     refresh marks prior data Stale; a missing CLI or bad COLIMA_PATH shows a
-    dedicated setup panel. Kubernetes-related errors or log lines (port,
-    memory, missing `kubectl`, or generic Kubernetes failures) show the
-    troubleshooting region and documentation buttons; Dismiss or the next
-    action clears it, and unrelated errors do not trigger Kubernetes guidance.
+    dedicated setup panel. Kubernetes-related action errors (including captured
+    stdout/stderr detail; port, memory, missing `kubectl`, or generic Kubernetes
+    failures) show the troubleshooting region and documentation buttons;
+    Dismiss or the next action clears it, stale operation-log lines never
+    trigger it, and unrelated errors do not trigger Kubernetes guidance.
 13. Health and diagnostics shows path/source, version, default profile,
     platform, Re-check, Copy diagnostics, and install/update links.
 14. Window focus, visibility, the 10-second poll, and tray actions keep the

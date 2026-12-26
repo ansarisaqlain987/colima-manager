@@ -197,12 +197,13 @@ started/finished events (refresh when no local action is in flight).
   `brew install kubectl`), has its own loading/error/**Retry** state for
   `get_kubernetes_info`, and opens the Colima Kubernetes guide and k3s
   requirements through Tauri commands.
-- Kubernetes failures in the persistent action error or operation log are
-  classified by `classifyKubernetesFailure` only when the text has Kubernetes
-  context; the **Kubernetes start troubleshooting** region shows port, memory,
-  missing-`kubectl`, or generic guidance with documentation buttons. Dismissing
-  the error or starting the next action clears the guidance; unrelated errors
-  do not show it.
+- Kubernetes failures in the persistent action error (including captured
+  stdout/stderr detail) are classified by `classifyKubernetesFailure` only when
+  the text has Kubernetes context; the **Kubernetes start troubleshooting**
+  region shows port, memory, missing-`kubectl`, or generic guidance with
+  documentation buttons. Dismissing the error or starting the next action
+  clears the guidance; stale operation-log lines and unrelated errors do not
+  show it.
 - When at least one profile exists, a **Lifecycle actions** card offers
   **Restart**, **Update runtime**, **Prune caches**, and **Delete profile**.
   Restart and Update are disabled unless the selected profile is running, Prune

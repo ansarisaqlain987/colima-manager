@@ -316,9 +316,9 @@ function App() {
   const statusDotClass = unavailable ? 'unavailable' : status?.active ? 'active' : 'inactive';
   const noProfiles = statusState.kind === 'ready' && profiles.length === 0;
   const kubernetesEnabled = status?.kubernetes === true || profileInfo?.kubernetes === true;
-  const kubernetesFailureKind = actionError
-    ? classifyKubernetesFailure([actionError, ...operationLog].join('\n'))
-    : null;
+  // Classify only the current error: it already embeds the failed command's
+  // captured stdout/stderr, so stale operation-log lines cannot retrigger it.
+  const kubernetesFailureKind = actionError ? classifyKubernetesFailure(actionError) : null;
 
   return (
     <main className="app">
