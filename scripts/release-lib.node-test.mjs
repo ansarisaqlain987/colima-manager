@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 import {
+  REQUIRED_RELEASE_RULE_TYPES,
   REPOSITORY,
   appleApiKeyFileCandidates,
+  buildDmgNotarizationCommand,
   buildLatestJson,
   compareSemver,
   evaluatePromotionGate,
@@ -21,6 +23,7 @@ import {
   nodeArchToTauriArch,
   parseCargoPackageVersion,
   parseSemver,
+  redactSecrets,
   releaseAssetNames,
   releaseAssetUrl,
   releaseTagForVersion,
@@ -34,15 +37,28 @@ const HEAD = '0123456789abcdef0123456789abcdef01234567';
 const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
 const CHECK_NAME = 'release-promotion-source';
 const ACTIONS_APP_ID = 15368;
+const RULESET_ID = 42;
 
-const validRules = [
-  {
-    type: 'required_status_checks',
-    parameters: {
-      required_status_checks: [{ context: CHECK_NAME, integration_id: ACTIONS_APP_ID }],
-    },
+const CHECK_RULE = {
+  type: 'required_status_checks',
+  parameters: {
+    required_status_checks: [{ context: CHECK_NAME, integration_id: ACTIONS_APP_ID }],
   },
-];
+};
+
+const validRules = REQUIRED_RELEASE_RULE_TYPES.map((type) => ({
+  ...(type === 'required_status_checks' ? CHECK_RULE : { type }),
+  ruleset_id: RULESET_ID,
+}));
+
+const validRuleset = {
+  id: RULESET_ID,
+  name: 'Release branch protection',
+  target: 'branch',
+  enforcement: 'active',
+  bypass_actors: [],
+  rules: REQUIRED_RELEASE_RULE_TYPES.map((type) => (type === 'required_status_checks' ? CHECK_RULE : { type })),
+};
 
 const successfulRun = {
   id: 42,
@@ -337,10 +353,11 @@ test('evaluateReleaseSource rejects local HEAD, release, and main drift with pro
   assert.match(missingSha.problems.join('\n'), /Could not determine the full local HEAD commit SHA/);
 });
 
-test('evaluatePromotionGate accepts a successful GitHub Actions check with the exact ruleset', () => {
+test('evaluatePromotionGate accepts a successful GitHub Actions check with the complete ruleset', () => {
   const result = evaluatePromotionGate({
     headSha: HEAD,
     rules: validRules,
+    rulesets: [validRuleset],
     checkRuns: [successfulRun],
   });
   assert.equal(result.ok, true);
@@ -357,20 +374,117 @@ test('evaluatePromotionGate fails clearly when the ruleset is missing or misconf
 
   const wrongIntegration = evaluatePromotionGate({
     headSha: HEAD,
-    rules: [
-      {
-        type: 'required_status_checks',
-        parameters: { required_status_checks: [{ context: CHECK_NAME, integration_id: 999 }] },
-      },
-    ],
+    rules: validRules.map((rule) =>
+      rule.type === 'required_status_checks'
+        ? {
+            ...rule,
+            parameters: { required_status_checks: [{ context: CHECK_NAME, integration_id: 999 }] },
+          }
+        : rule,
+    ),
+    rulesets: [validRuleset],
     checkRuns: [successfulRun],
   });
   assert.equal(wrongIntegration.ok, false);
   assert.match(wrongIntegration.problems.join('\n'), /integration_id 999; expected 15368/);
 });
 
+test('evaluatePromotionGate requires every template rule type and reports missing protections', () => {
+  for (const type of REQUIRED_RELEASE_RULE_TYPES) {
+    const result = evaluatePromotionGate({
+      headSha: HEAD,
+      rules: validRules.filter((rule) => rule.type !== type),
+      rulesets: [{ ...validRuleset, rules: validRuleset.rules.filter((rule) => rule.type !== type) }],
+      checkRuns: [successfulRun],
+    });
+    assert.equal(result.ok, false, `missing ${type} must fail`);
+    const text = result.problems.join('\n');
+    if (type === 'required_status_checks') {
+      assert.match(text, /not yet protected by a ruleset that requires/);
+    } else {
+      assert.match(text, new RegExp(`missing the "${type}" protection`));
+    }
+  }
+
+  const onlyCheckRule = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: [validRules.find((rule) => rule.type === 'required_status_checks')],
+    rulesets: [validRuleset],
+    checkRuns: [successfulRun],
+  });
+  assert.equal(onlyCheckRule.ok, false);
+  const text = onlyCheckRule.problems.join('\n');
+  for (const type of ['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures']) {
+    assert.match(text, new RegExp(`missing the "${type}" protection`));
+  }
+});
+
+test('evaluatePromotionGate requires active enforcement and no bypass actors from the rulesets API', () => {
+  const evaluate = (ruleset) =>
+    evaluatePromotionGate({
+      headSha: HEAD,
+      rules: validRules,
+      rulesets: [ruleset],
+      checkRuns: [successfulRun],
+    });
+
+  const evaluateMode = evaluate({ ...validRuleset, enforcement: 'evaluate' });
+  assert.equal(evaluateMode.ok, false);
+  assert.match(evaluateMode.problems.join('\n'), /enforcement "evaluate"; the template requires enforcement "active"/);
+
+  const disabled = evaluate({ ...validRuleset, enforcement: 'disabled' });
+  assert.equal(disabled.ok, false);
+  assert.match(disabled.problems.join('\n'), /enforcement "disabled"/);
+
+  const bypass = evaluate({
+    ...validRuleset,
+    bypass_actors: [{ actor_id: 1, actor_type: 'RepositoryRole', bypass_mode: 'always' }],
+  });
+  assert.equal(bypass.ok, false);
+  assert.match(bypass.problems.join('\n'), /1 bypass actor\(s\)/);
+  assert.match(bypass.problems.join('\n'), /bypass_actors to be empty/);
+
+  const malformedBypass = evaluate({ ...validRuleset, bypass_actors: null });
+  assert.equal(malformedBypass.ok, false);
+  assert.match(malformedBypass.problems.join('\n'), /does not report bypass_actors as an array/);
+});
+
+test('evaluatePromotionGate fails closed when effective rules lack verifiable ruleset metadata', () => {
+  const missingRuleset = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    rulesets: [],
+    checkRuns: [successfulRun],
+  });
+  assert.equal(missingRuleset.ok, false);
+  assert.match(missingRuleset.problems.join('\n'), /Could not load ruleset id 42/);
+
+  const missingId = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules.map(({ ruleset_id: _rulesetId, ...rule }) => rule),
+    rulesets: [validRuleset],
+    checkRuns: [successfulRun],
+  });
+  assert.equal(missingId.ok, false);
+  assert.match(missingId.problems.join('\n'), /does not report its source ruleset_id/);
+
+  const inconsistent = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    rulesets: [{ ...validRuleset, rules: validRuleset.rules.filter((rule) => rule.type !== 'deletion') }],
+    checkRuns: [successfulRun],
+  });
+  assert.equal(inconsistent.ok, false);
+  assert.match(inconsistent.problems.join('\n'), /do not contain the "deletion" rule/);
+});
+
 test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app checks', () => {
-  const absent = evaluatePromotionGate({ headSha: HEAD, rules: validRules, checkRuns: [] });
+  const absent = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    rulesets: [validRuleset],
+    checkRuns: [],
+  });
   assert.equal(absent.ok, false);
   assert.match(absent.problems.join('\n'), /No "release-promotion-source" check run from GitHub Actions/);
   assert.match(absent.problems.join('\n'), /bootstrap\/check may still be pending/);
@@ -378,6 +492,7 @@ test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app check
   const pending = evaluatePromotionGate({
     headSha: HEAD,
     rules: validRules,
+    rulesets: [validRuleset],
     checkRuns: [{ ...successfulRun, status: 'in_progress', conclusion: null }],
   });
   assert.equal(pending.ok, false);
@@ -386,6 +501,7 @@ test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app check
   const failed = evaluatePromotionGate({
     headSha: HEAD,
     rules: validRules,
+    rulesets: [validRuleset],
     checkRuns: [{ ...successfulRun, conclusion: 'failure' }],
   });
   assert.equal(failed.ok, false);
@@ -394,6 +510,7 @@ test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app check
   const wrongApp = evaluatePromotionGate({
     headSha: HEAD,
     rules: validRules,
+    rulesets: [validRuleset],
     checkRuns: [{ ...successfulRun, app: { id: 999 } }],
   });
   assert.equal(wrongApp.ok, false);
@@ -402,6 +519,7 @@ test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app check
   const otherSha = evaluatePromotionGate({
     headSha: HEAD,
     rules: validRules,
+    rulesets: [validRuleset],
     checkRuns: [{ ...successfulRun, head_sha: OTHER }],
   });
   assert.equal(otherSha.ok, false);
@@ -411,6 +529,7 @@ test('evaluatePromotionGate evaluates only the latest GitHub Actions check run',
   const result = evaluatePromotionGate({
     headSha: HEAD,
     rules: validRules,
+    rulesets: [validRuleset],
     checkRuns: [
       { ...successfulRun, id: 10, conclusion: 'success' },
       { ...successfulRun, id: 11, conclusion: 'failure' },
@@ -477,6 +596,90 @@ test('evaluateSigningEnv fails closed for missing, partial, or ad-hoc signing se
   });
   assert.equal(adHoc.ok, false);
   assert.match(adHoc.problems.join('\n'), /ad-hoc signing/);
+});
+
+test('buildDmgNotarizationCommand supplies the validated Apple ID credentials without printing them', () => {
+  const env = {
+    APPLE_ID: 'person@example.com',
+    APPLE_PASSWORD: 'app-specific-password',
+    APPLE_TEAM_ID: 'TEAMID',
+  };
+  const dmgPath = '/tmp/Colima.Manager_0.2.0_aarch64.dmg';
+  const request = buildDmgNotarizationCommand({
+    dmgPath,
+    notarizationMethod: 'apple-id',
+    env,
+  });
+
+  assert.equal(request.command, 'xcrun');
+  assert.deepEqual(request.args.slice(0, 2), ['notarytool', 'submit']);
+  assert.equal(request.args[request.args.indexOf('--apple-id') + 1], env.APPLE_ID);
+  assert.equal(request.args[request.args.indexOf('--password') + 1], env.APPLE_PASSWORD);
+  assert.equal(request.args[request.args.indexOf('--team-id') + 1], env.APPLE_TEAM_ID);
+  assert.ok(request.args.includes('--wait'));
+  assert.equal(request.args[request.args.indexOf('--output-format') + 1], 'json');
+  assert.equal(request.args.at(-1), dmgPath);
+  assert.ok(!request.args.includes('--key'));
+
+  const failure = redactSecrets(`notarytool rejected ${request.args.join(' ')}`, request.secrets);
+  for (const value of request.secrets) assert.ok(!failure.includes(value));
+  assert.match(failure, /\[REDACTED\]/);
+});
+
+test('buildDmgNotarizationCommand supplies API key credentials and redacts them from failures', () => {
+  const env = { APPLE_API_KEY: 'KEYID12345', APPLE_API_ISSUER: 'issuer-uuid' };
+  const apiKeyPath = '/Users/example/private_keys/AuthKey_KEYID12345.p8';
+  const request = buildDmgNotarizationCommand({
+    dmgPath: '/tmp/Colima.Manager_0.2.0_aarch64.dmg',
+    notarizationMethod: 'api-key',
+    env,
+    apiKeyPath,
+  });
+
+  assert.equal(request.command, 'xcrun');
+  assert.equal(request.args[request.args.indexOf('--key') + 1], apiKeyPath);
+  assert.equal(request.args[request.args.indexOf('--key-id') + 1], env.APPLE_API_KEY);
+  assert.equal(request.args[request.args.indexOf('--issuer') + 1], env.APPLE_API_ISSUER);
+  assert.ok(request.args.includes('--wait'));
+  assert.ok(!request.args.includes('--password'));
+
+  const failure = redactSecrets(`notarytool rejected ${request.args.join(' ')}`, request.secrets);
+  for (const value of request.secrets) assert.ok(!failure.includes(value));
+  assert.match(failure, /\[REDACTED\]/);
+});
+
+test('buildDmgNotarizationCommand fails closed for missing or unknown credential shapes', () => {
+  assert.throws(
+    () => buildDmgNotarizationCommand({ dmgPath: '/tmp/out.dmg', notarizationMethod: null, env: {} }),
+    /No validated Apple notarization method/,
+  );
+  assert.throws(
+    () =>
+      buildDmgNotarizationCommand({
+        dmgPath: '/tmp/out.dmg',
+        notarizationMethod: 'apple-id',
+        env: { APPLE_ID: 'person@example.com', APPLE_PASSWORD: 'password' },
+      }),
+    /APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID/,
+  );
+  assert.throws(
+    () =>
+      buildDmgNotarizationCommand({
+        dmgPath: '/tmp/out.dmg',
+        notarizationMethod: 'api-key',
+        env: { APPLE_API_KEY: 'KEYID12345', APPLE_API_ISSUER: 'issuer-uuid' },
+      }),
+    /APPLE_API_KEY_PATH/,
+  );
+  assert.throws(
+    () =>
+      buildDmgNotarizationCommand({
+        dmgPath: '',
+        notarizationMethod: 'apple-id',
+        env: { APPLE_ID: 'person@example.com', APPLE_PASSWORD: 'password', APPLE_TEAM_ID: 'TEAMID' },
+      }),
+    /A DMG path is required/,
+  );
 });
 
 test('updaterSigningKeySetting defaults to the passwordless local key path', () => {
@@ -588,6 +791,80 @@ test('inspectReleaseConflicts allows another release and another draft at a diff
   assert.equal(result.resolved.length, 2);
 });
 
+test('inspectReleaseConflicts refuses any repository tag pointing at HEAD', async () => {
+  const result = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [],
+    tags: [
+      { name: '0.2.0', sha: HEAD },
+      { name: '0.1.0', sha: OTHER },
+    ],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(result.ok, false);
+  const text = result.problems.join('\n');
+  assert.match(text, /Git tag "0\.2\.0" already points at HEAD/);
+  assert.ok(!text.includes('"0.1.0" already points at HEAD'));
+  assert.deepEqual(result.resolvedTags, [
+    { name: '0.2.0', sha: HEAD },
+    { name: '0.1.0', sha: OTHER },
+  ]);
+});
+
+test('inspectReleaseConflicts allows tags at other commits and ignores the tag it just created', async () => {
+  const tags = [
+    { name: '0.1.0', sha: OTHER },
+    { name: '0.2.0', sha: HEAD },
+  ];
+  const otherCommits = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [],
+    tags: [tags[0]],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(otherCommits.ok, true);
+
+  const ignoredCreatedTag = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: null,
+    releases: [],
+    tags,
+    ignoreTagNames: ['0.2.0'],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(ignoredCreatedTag.ok, true);
+  assert.deepEqual(ignoredCreatedTag.problems, []);
+});
+
+test('inspectReleaseConflicts fails closed for malformed repository tag entries', async () => {
+  const invalidSha = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: null,
+    releases: [],
+    tags: [{ name: '0.2.0', sha: 'abc123' }],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(invalidSha.ok, false);
+  assert.match(invalidSha.problems.join('\n'), /Could not resolve repository tag "0\.2\.0"/);
+
+  const unnamed = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: null,
+    releases: [],
+    tags: [{ name: '  ', sha: HEAD }],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(unnamed.ok, false);
+  assert.match(unnamed.problems.join('\n'), /without a name/);
+});
+
 test('inspectReleaseConflicts refuses the intended tag or release even at another commit', async () => {
   const sameRelease = await inspectReleaseConflicts({
     headSha: HEAD,
@@ -697,18 +974,11 @@ test('release-branch ruleset template pins the promotion check and required prot
   const ruleset = JSON.parse(fs.readFileSync(new URL('./release-branch-ruleset.json', import.meta.url), 'utf8'));
   assert.equal(ruleset.target, 'branch');
   assert.equal(ruleset.enforcement, 'active');
+  assert.deepEqual(ruleset.bypass_actors, []);
   assert.deepEqual(ruleset.conditions.ref_name.include, ['refs/heads/release']);
 
   const ruleTypes = ruleset.rules.map((rule) => rule.type);
-  for (const expected of [
-    'deletion',
-    'non_fast_forward',
-    'required_linear_history',
-    'required_signatures',
-    'required_status_checks',
-  ]) {
-    assert.ok(ruleTypes.includes(expected), `ruleset should include ${expected}`);
-  }
+  assert.deepEqual([...ruleTypes].sort(), [...REQUIRED_RELEASE_RULE_TYPES].sort());
 
   const statusRule = ruleset.rules.find((rule) => rule.type === 'required_status_checks');
   assert.deepEqual(statusRule.parameters.required_status_checks, [

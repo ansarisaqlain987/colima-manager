@@ -7,6 +7,13 @@ export const PROMOTION_CHECK_NAME = 'release-promotion-source';
 export const GITHUB_ACTIONS_INTEGRATION_ID = 15368;
 export const RELEASE_ASSET_PREFIX = 'Colima.Manager';
 export const TAURI_ARCHES = Object.freeze(['aarch64', 'x86_64']);
+export const REQUIRED_RELEASE_RULE_TYPES = Object.freeze([
+  'deletion',
+  'non_fast_forward',
+  'required_linear_history',
+  'required_signatures',
+  'required_status_checks',
+]);
 
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/;
 const SEMVER_PATTERN =
@@ -344,21 +351,36 @@ export function evaluateReleaseSource({
   return { ok: problems.length === 0, problems };
 }
 
-export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [] }) {
+export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rulesets = [] }) {
   if (!isFullCommitSha(headSha)) throw new TypeError('evaluatePromotionGate requires a full commit SHA.');
   const problems = [];
-  const requiredEntries = [];
+  const effectiveRules = (Array.isArray(rules) ? rules : []).filter(
+    (rule) => rule && typeof rule === 'object',
+  );
+  const rulesetDetails = (Array.isArray(rulesets) ? rulesets : []).filter(
+    (ruleset) => ruleset && typeof ruleset === 'object',
+  );
+  const ruleTypes = new Set(effectiveRules.map((rule) => rule.type));
 
-  for (const rule of Array.isArray(rules) ? rules : []) {
-    if (rule?.type !== 'required_status_checks') continue;
-    const entries = rule?.parameters?.required_status_checks;
+  for (const type of REQUIRED_RELEASE_RULE_TYPES) {
+    if (type === 'required_status_checks' || ruleTypes.has(type)) continue;
+    problems.push(
+      `The ${RELEASE_BRANCH} branch rules are missing the "${type}" protection required by ` +
+        'scripts/release-branch-ruleset.json. Apply the complete ruleset template instead of a partial one.',
+    );
+  }
+
+  const requiredEntries = [];
+  for (const rule of effectiveRules) {
+    if (rule.type !== 'required_status_checks') continue;
+    const entries = rule.parameters?.required_status_checks;
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
       if (entry?.context === PROMOTION_CHECK_NAME) requiredEntries.push(entry);
     }
   }
 
-  if (requiredEntries.length === 0) {
+  if (!ruleTypes.has('required_status_checks') || requiredEntries.length === 0) {
     problems.push(
       `The ${RELEASE_BRANCH} branch is not yet protected by a ruleset that requires the ` +
         `"${PROMOTION_CHECK_NAME}" check. Finish the release-branch bootstrap first: push the commit to main so ` +
@@ -373,6 +395,80 @@ export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [] }) {
         `The "${PROMOTION_CHECK_NAME}" required check uses integration_id ${JSON.stringify(entry.integration_id)}; ` +
           `expected ${GITHUB_ACTIONS_INTEGRATION_ID} (GitHub Actions). Fix the ruleset so only GitHub Actions can satisfy the check.`,
       );
+    }
+  }
+
+  const rulesByRulesetId = new Map();
+  for (const rule of effectiveRules) {
+    if (!REQUIRED_RELEASE_RULE_TYPES.includes(rule.type)) continue;
+    const rawId = rule.ruleset_id;
+    const hasRulesetId =
+      (typeof rawId === 'number' && Number.isInteger(rawId) && rawId > 0) ||
+      (typeof rawId === 'string' && rawId.trim() !== '');
+    if (!hasRulesetId) {
+      problems.push(
+        `The effective "${rule.type}" rule on ${RELEASE_BRANCH} does not report its source ruleset_id, so its ` +
+          'enforcement and bypass actors cannot be verified. Refusing to continue.',
+      );
+      continue;
+    }
+    const id = String(rawId);
+    const existing = rulesByRulesetId.get(id);
+    if (existing) {
+      existing.types.add(rule.type);
+    } else {
+      rulesByRulesetId.set(id, { id: rawId, types: new Set([rule.type]) });
+    }
+  }
+
+  const detailedRulesets = new Map();
+  for (const ruleset of rulesetDetails) {
+    if (ruleset.id === undefined || ruleset.id === null) continue;
+    detailedRulesets.set(String(ruleset.id), ruleset);
+  }
+
+  for (const { id, types } of rulesByRulesetId.values()) {
+    const ruleset = detailedRulesets.get(String(id));
+    if (!ruleset) {
+      problems.push(
+        `Could not load ruleset id ${id} that supplies the effective release branch protections. ` +
+          'Refusing to continue (fail closed).',
+      );
+      continue;
+    }
+    const label = ruleset.name ? `"${ruleset.name}" (id ${id})` : `id ${id}`;
+    if (ruleset.enforcement !== 'active') {
+      problems.push(
+        `The release ruleset ${label} has enforcement ${JSON.stringify(ruleset.enforcement)}; ` +
+          'the template requires enforcement "active".',
+      );
+    }
+    if (!Array.isArray(ruleset.bypass_actors)) {
+      problems.push(
+        `The release ruleset ${label} does not report bypass_actors as an array; ` +
+          "cannot verify the template's empty bypass list.",
+      );
+    } else if (ruleset.bypass_actors.length !== 0) {
+      problems.push(
+        `The release ruleset ${label} has ${ruleset.bypass_actors.length} bypass actor(s); ` +
+          'the template requires bypass_actors to be empty.',
+      );
+    }
+    if (ruleset.target !== 'branch') {
+      problems.push(
+        `The release ruleset ${label} targets ${JSON.stringify(ruleset.target)} instead of "branch".`,
+      );
+    }
+    const detailTypes = new Set(
+      (Array.isArray(ruleset.rules) ? ruleset.rules : []).map((rule) => rule?.type),
+    );
+    for (const type of types) {
+      if (!detailTypes.has(type)) {
+        problems.push(
+          `The ruleset ${label} details do not contain the "${type}" rule reported as effective on ` +
+            `${RELEASE_BRANCH}; refusing to rely on inconsistent ruleset data.`,
+        );
+      }
     }
   }
 
@@ -436,6 +532,86 @@ export function evaluateSigningEnv(env = {}) {
   };
 }
 
+export function buildDmgNotarizationCommand({ dmgPath, notarizationMethod, env = {}, apiKeyPath = null }) {
+  if (typeof dmgPath !== 'string' || dmgPath.trim() === '') {
+    throw new Error('A DMG path is required to build the notarization command.');
+  }
+  if (typeof notarizationMethod !== 'string' || notarizationMethod === '') {
+    throw new Error('No validated Apple notarization method was provided for the DMG.');
+  }
+
+  if (notarizationMethod === 'apple-id') {
+    const appleId = typeof env.APPLE_ID === 'string' ? env.APPLE_ID.trim() : '';
+    const password = typeof env.APPLE_PASSWORD === 'string' ? env.APPLE_PASSWORD : '';
+    const teamId = typeof env.APPLE_TEAM_ID === 'string' ? env.APPLE_TEAM_ID.trim() : '';
+    if (appleId === '' || password.trim() === '' || teamId === '') {
+      throw new Error('APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID are required for Apple ID notarization.');
+    }
+    return {
+      command: 'xcrun',
+      args: [
+        'notarytool',
+        'submit',
+        '--apple-id',
+        appleId,
+        '--password',
+        password,
+        '--team-id',
+        teamId,
+        '--wait',
+        '--output-format',
+        'json',
+        dmgPath,
+      ],
+      secrets: [appleId, password, teamId],
+    };
+  }
+
+  if (notarizationMethod === 'api-key') {
+    const keyId = typeof env.APPLE_API_KEY === 'string' ? env.APPLE_API_KEY.trim() : '';
+    const issuer = typeof env.APPLE_API_ISSUER === 'string' ? env.APPLE_API_ISSUER.trim() : '';
+    const keyPath = typeof apiKeyPath === 'string' ? apiKeyPath.trim() : '';
+    if (keyId === '' || issuer === '' || keyPath === '') {
+      throw new Error(
+        'APPLE_API_KEY, APPLE_API_ISSUER and a resolved APPLE_API_KEY_PATH are required for API key notarization.',
+      );
+    }
+    return {
+      command: 'xcrun',
+      args: [
+        'notarytool',
+        'submit',
+        '--key',
+        keyPath,
+        '--key-id',
+        keyId,
+        '--issuer',
+        issuer,
+        '--wait',
+        '--output-format',
+        'json',
+        dmgPath,
+      ],
+      secrets: [keyPath, keyId, issuer],
+    };
+  }
+
+  throw new Error(`Unsupported Apple notarization method ${JSON.stringify(notarizationMethod)}.`);
+}
+
+export function redactSecrets(text, secrets = []) {
+  const values = [
+    ...new Set(
+      (Array.isArray(secrets) ? secrets : []).filter(
+        (value) => typeof value === 'string' && value !== '',
+      ),
+    ),
+  ].sort((left, right) => right.length - left.length);
+  let redacted = String(text);
+  for (const value of values) redacted = redacted.split(value).join('[REDACTED]');
+  return redacted;
+}
+
 export function updaterSigningKeySetting(env = {}, homeDir) {
   const configured = env.TAURI_SIGNING_PRIVATE_KEY;
   if (typeof configured === 'string' && configured.trim() !== '') {
@@ -488,12 +664,15 @@ export async function inspectReleaseConflicts({
   resolveTagCommit,
   resolveCommitish,
   ignoreReleaseIds = [],
+  tags = [],
+  ignoreTagNames = [],
 }) {
   if (!isFullCommitSha(headSha)) throw new TypeError('inspectReleaseConflicts requires a full commit SHA.');
   const problems = [];
   const ignored = new Set((ignoreReleaseIds ?? []).map(String));
   const visible = (releases ?? []).filter((release) => !ignored.has(String(release.id)));
   const resolved = [];
+  const resolvedTags = [];
 
   if (intendedTag) {
     const sameTag = visible.filter((release) => release.tag_name === intendedTag);
@@ -516,6 +695,29 @@ export async function inspectReleaseConflicts({
       problems.push(
         `Git tag "${intendedTag}" already exists${sameTag.length === 0 ? ' (without a matching release)' : ''}. ` +
           'The release tag must be new; bump the version instead of reusing a tag.',
+      );
+    }
+  }
+
+  const ignoredTagNames = new Set((ignoreTagNames ?? []).map(String));
+  for (const tag of Array.isArray(tags) ? tags : []) {
+    const name = typeof tag?.name === 'string' ? tag.name.trim() : '';
+    if (name === '') {
+      problems.push('Encountered a repository tag entry without a name; refusing to continue (fail closed).');
+      continue;
+    }
+    if (ignoredTagNames.has(name)) continue;
+    if (!isFullCommitSha(tag?.sha)) {
+      problems.push(
+        `Could not resolve repository tag "${name}" to a full commit SHA. Refusing to continue (fail closed).`,
+      );
+      continue;
+    }
+    resolvedTags.push({ name, sha: tag.sha });
+    if (tag.sha === headSha) {
+      problems.push(
+        `Git tag "${name}" already points at HEAD ${headSha}. Refusing to create another release for an ` +
+          'already-tagged commit; bump the version instead of reusing a tag.',
       );
     }
   }
@@ -549,7 +751,7 @@ export async function inspectReleaseConflicts({
     }
   }
 
-  return { ok: problems.length === 0, problems, resolved };
+  return { ok: problems.length === 0, problems, resolved, resolvedTags };
 }
 
 export function flattenSlurpedPages(pages, listKey = null) {

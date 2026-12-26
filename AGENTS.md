@@ -102,11 +102,13 @@ use it as source material for tracked documentation.
   first). There is no CI release build; `.github/workflows/release-promotion-guard.yml`
   only creates the `release-promotion-source` check on pushes to `main`. The
   script requires a successful check on HEAD and the active
-  `scripts/release-branch-ruleset.json` ruleset, a newer version with matching
+  `scripts/release-branch-ruleset.json` ruleset (all template protections,
+  active enforcement, empty bypass actors), a newer version with matching
   `CHANGELOG.md` notes, signing/notarization credentials, and no existing
-  release or draft targeting the same commit SHA. It builds the `.app`, DMG,
-  `.app.tar.gz`, `.sig`, and `latest.json`, then creates a **draft** release
-  only; never publish automatically, force-push, overwrite, or delete a release.
+  release, draft, or repository tag targeting the same commit SHA. It builds
+  the `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`, notarizes and
+  staples the outer DMG explicitly, then creates a **draft** release only;
+  never publish automatically, force-push, overwrite, or delete a release.
   At this snapshot the ruleset is not applied yet (`release` is unprotected):
   after merge, wait for the successful guard check on `main`, fast-forward
   `release`, apply the ruleset, and verify it. Apple signing/notarization
@@ -181,7 +183,7 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   fixtures.
 - `scripts/release-macos.mjs` — local release entry point (`pnpm release:macos`
   and `--dry-run`); `scripts/release-lib.mjs` — pure release guard and artifact
-  helpers; `scripts/release-lib.node-test.mjs` — 30 Node release tests;
+  helpers; `scripts/release-lib.node-test.mjs` — 39 Node release tests;
   `scripts/release-branch-ruleset.json` — release-branch ruleset template.
 - `CHANGELOG.md` — release notes source keyed by app version.
 - `.github/workflows/release-promotion-guard.yml` — main-push-only
@@ -310,7 +312,7 @@ The full command reference and post-change matrix are in
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
 - **Tests:** Vitest/RTL tests cover the frontend, Rust unit tests cover the
-  CLI/state logic, and 30 Node tests cover the release-guard library.
+  CLI/state logic, and 39 Node tests cover the release-guard library.
   `pnpm test`, `cargo test`, `pnpm test:release`, and `pnpm verify` run them.
   Add tests with logic changes and keep them in `pnpm verify`.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
@@ -355,8 +357,9 @@ The full command reference and post-change matrix are in
   auto publish. Run `pnpm release:macos` (never bypass its checks), which
   requires the successful `release-promotion-source` check, active
   release-branch ruleset, version/changelog agreement, signing credentials, and
-  duplicate-by-SHA protection (drafts included), and creates a draft only. The
-  ruleset is still pending post-merge bootstrap at this snapshot; Apple
+  duplicate-by-SHA protection (drafts and all tags at HEAD included), and
+  creates a draft only. The ruleset is still pending post-merge bootstrap at
+  this snapshot; Apple
   signing/notarization credentials are not configured and no signed release
   build has been run.
 - First launch always shows the main window. Subsequent launches show it only

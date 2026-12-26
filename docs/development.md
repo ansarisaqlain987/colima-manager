@@ -68,7 +68,7 @@ Run these from the repository root unless a command says otherwise.
 | `pnpm build`                   | `tsc && vite build` → `dist/`                                           | After frontend/TS changes                      |
 | `pnpm test`                    | Run the Vitest suite once                                               | After frontend logic changes                   |
 | `pnpm test:watch`              | Run Vitest in watch mode                                                | While writing frontend tests                   |
-| `pnpm test:release`            | Run the Node release-guard tests (30 tests)                             | After changing `scripts/release-*.mjs`         |
+| `pnpm test:release`            | Run the Node release-guard tests (39 tests)                             | After changing `scripts/release-*.mjs`         |
 | `pnpm preview`                 | Preview the built Vite output                                           | Quick check of the web build only              |
 | `pnpm tauri build`             | Build/package the desktop app                                           | Release-style local check                      |
 | `pnpm build:macos`             | `pnpm tauri build --bundles app dmg` (plus updater archive/signature)   | Build the macOS `.app` and DMG locally         |
@@ -169,7 +169,7 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 At this snapshot:
 
 - The suites contain 61 Rust tests, 125 Vitest tests (99 in
-  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 30 Node
+  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 39 Node
   release-guard tests in `scripts/release-lib.node-test.mjs`.
 - Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
   `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
@@ -220,9 +220,11 @@ At this snapshot:
   and cover SemVer precedence and version agreement, changelog section
   extraction, architecture/asset naming, `latest.json` generation, version
   ordering, exact-mirror release source checks, the promotion-check/ruleset
-  gate, signing environment and key lookup, duplicate-release detection by
-  commit SHA (published releases and drafts), and the ruleset template. Run
-  `pnpm test:release`.
+  gate (every template protection, active enforcement, and empty bypass
+  actors), signing environment and key lookup, DMG notarization command and
+  secret redaction, duplicate-release detection by commit SHA (published
+  releases, drafts, and all repository tags at HEAD), and the ruleset
+  template. Run `pnpm test:release`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
   Rust serialization test and the TypeScript key test both read it.
   `src/fixtures/colima-list.json` is the captured `colima list --json` fixture
@@ -423,17 +425,22 @@ steps.
   `scripts/release-lib.mjs`). It requires macOS, Node 24, authenticated `gh`,
   `CI` unset, a clean checkout on `release`, and local HEAD == `origin/main` ==
   `origin/release`. `release` must be an exact fast-forward mirror of `main`;
-  land every change on `main` first. It also requires the active ruleset in
-  `scripts/release-branch-ruleset.json` and a successful
-  `release-promotion-source` check from GitHub Actions (integration id 15368)
-  on HEAD, the three version files agreeing on a version greater than the
+  land every change on `main` first. It also requires every protection in
+  `scripts/release-branch-ruleset.json` on the effective `release` rules
+  (deletion, non-fast-forward, linear history, signed commits, and the
+  `release-promotion-source` check from GitHub Actions, integration id 15368),
+  plus an active source ruleset with no bypass actors and a successful latest
+  check on HEAD, the three version files agreeing on a version greater than the
   highest published release, a non-empty `CHANGELOG.md` section for that
   version, signing/notarization credentials (`APPLE_SIGNING_IDENTITY` plus
   Apple ID or App Store Connect API key variables), and the updater key
   (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
   `~/.tauri/colima-manager.key`). It refuses duplicates by commit SHA across
-  published releases, drafts, and tags, prints only whether secrets exist,
-  builds and validates `codesign`/`stapler`/`spctl`, stages
+  published releases, drafts, and all repository tags pointing at HEAD, prints
+  only whether secrets exist, builds the app and DMG, explicitly notarizes and
+  staples the outer DMG with `xcrun notarytool` (Tauri still notarizes the app
+  used by the updater archive), validates `codesign`/`stapler`/`spctl` for both
+  app and DMG, stages
   `Colima.Manager_<version>_<arch>.dmg`,
   `Colima.Manager_<version>_<arch>.app.tar.gz`, its `.sig`, `latest.json`, and
   notes under ignored `.release-artifacts/`, then creates a **draft** with

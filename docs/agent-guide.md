@@ -59,13 +59,14 @@ code if it differs, then fix the docs in the same change.
   clean `release` checkout that exactly mirrors `main` (same SHA; land every
   change on `main` first). There is no CI release workflow; the main-push-only
   `release-promotion-source` check gates promotion. The script verifies that
-  check and the active release ruleset, matching/newer versions and
-  `CHANGELOG.md` notes, signing/notarization, and duplicate release/draft/tag
-  conflicts by commit SHA, then builds signed `.app`/DMG/updater artifacts,
-  generates `latest.json`, and creates a **draft** only. At this snapshot the
-  ruleset is not applied yet (post-merge bootstrap pending) and Apple
-  signing/notarization credentials are not configured; no signed release build
-  has been run.
+  check, every template release-ruleset protection (active enforcement and
+  empty bypass actors included), matching/newer versions and `CHANGELOG.md`
+  notes, signing/notarization, and duplicate release/draft/tag conflicts by
+  commit SHA, then builds signed/notarized `.app`/DMG/updater artifacts
+  (explicitly notarizing and stapling the outer DMG), generates `latest.json`,
+  and creates a **draft** only. At this snapshot the ruleset is not applied yet
+  (post-merge bootstrap pending) and Apple signing/notarization credentials are
+  not configured; no signed release build has been run.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem directly. Its only JS plugin calls
   are the updater/process APIs in `useAppUpdater`.
@@ -481,10 +482,13 @@ code if it differs, then fix the docs in the same change.
    `scripts/release-branch-ruleset.json`.
 2. Preserve the policy: only a clean `release` checkout at the same SHA as
    `origin/main` and `origin/release`; a successful `release-promotion-source`
-   GitHub Actions check (integration id 15368) on HEAD; active ruleset;
+   GitHub Actions check (integration id 15368) on HEAD; every template
+   protection in an actively enforced ruleset with empty bypass actors;
    agreeing version greater than the highest published; matching non-empty
    `CHANGELOG.md` notes; signing/notarization preflight; duplicate detection by
-   commit SHA (published releases and drafts); draft-only creation; no
+   commit SHA (published releases, drafts, and all repository tags at HEAD);
+   explicit outer-DMG notarization/stapling with Tauri app notarization kept
+   for the updater archive; draft-only creation; no
    force/delete/overwrite/publish. Keep `--dry-run` read-only.
 3. The guard workflow runs only on pushes to `main`, has read-only content
    permissions, no secrets, no build/publish logic, and its required job/check

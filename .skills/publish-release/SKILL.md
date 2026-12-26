@@ -18,8 +18,9 @@ intentionally removed; do not reintroduce a dispatchable release build.
 - **A commit can be released once.** If the current `release` HEAD already has a
   published release, no different release may be created from it. A draft at
   HEAD must be inspected manually: the script refuses it and never
-  deletes/overwrites it. If the intended tag/release exists, bump the version
-  instead of reusing it.
+  deletes/overwrites it. Any repository tag pointing at HEAD also blocks the
+  release. If the intended tag/release exists, bump the version instead of
+  reusing it.
 - **Draft first. Publish last, explicitly.** `pnpm release:macos` only creates a
   draft. Publishing needs separate explicit confirmation ("publish it", "make it
   public") from the maintainer. A request to draft or build is not permission to
@@ -50,7 +51,9 @@ The release branch must have the active ruleset described by
 requires linear history and signed commits, and requires
 `release-promotion-source` from GitHub Actions (`integration_id 15368`). Apply
 it only after the workflow is on `main` and has produced a successful check on
-the bootstrap commit. Do not weaken or bypass this ruleset.
+the bootstrap commit. The script verifies all of those protections from the
+effective branch rules, plus active enforcement and empty bypass actors from
+the rulesets API. Do not weaken or bypass this ruleset.
 
 ## Requirements
 
@@ -152,10 +155,13 @@ branch SHAs via `gh`; it never fetches).
    `origin/main` == `origin/release`; requires the ruleset and a successful
    `release-promotion-source` check; checks the three versions agree and are
    greater than the highest published release; reads notes from `CHANGELOG.md`;
-   resolves every release tag (and draft target SHA/ref) to refuse duplicates by
-   commit SHA; requires signing env; prints a preflight; runs `pnpm build:macos`
-   (app + DMG + updater archive); verifies `codesign`/`stapler`/`spctl`; stages
-   safe asset names; generates `latest.json`; rechecks state; then runs
+   resolves every release and enumerates all repository tags at HEAD (plus
+   draft target SHA/ref) to refuse duplicates by commit SHA; requires signing
+   env; prints a preflight; runs `pnpm build:macos` (app + DMG + updater
+   archive); explicitly notarizes and staples the outer DMG with `notarytool`
+   using the validated credentials (Tauri keeps app notarization for the
+   updater archive); verifies `codesign`/`stapler`/`spctl` for the app and DMG;
+   stages safe asset names; generates `latest.json`; rechecks state; then runs
    `gh release create ... --draft --target <full HEAD SHA>`. It never publishes.
 
 5. **Review the draft.** Check `isDraft:true`, the tag targets the full HEAD

@@ -101,13 +101,14 @@ belongs, and what to run after making a change.
   lands on `main` first. `pnpm release:macos` requires the successful
   `release-promotion-source` GitHub check and active release-branch ruleset,
   agreeing versions plus a newer version and matching `CHANGELOG.md` notes,
-  signing/notarization credentials, and no existing release or draft at the
-  same commit SHA. It builds the signed `.app`, DMG, `.app.tar.gz`, `.sig`, and
-  `latest.json`, then creates a **draft** only. There is no CI release
-  workflow and no auto publish. At this snapshot the ruleset is not applied yet
+  signing/notarization credentials, and no existing release, draft, or
+  repository tag at the same commit SHA. It builds the signed/notarized
+  `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`, explicitly notarizes
+  and staples the outer DMG, then creates a **draft** only. There is no CI
+  release workflow and no auto publish. At this snapshot the ruleset is not applied yet
   (post-merge bootstrap pending) and Apple signing/notarization credentials are
   not configured; no signed release build has been run.
-- Rust (61), Vitest (125), and Node release-guard (30) tests, including a shared
+- Rust (61), Vitest (125), and Node release-guard (39) tests, including a shared
   Rust↔TypeScript status fixture, run through `pnpm verify`. See
   [development.md](development.md#testing).
 

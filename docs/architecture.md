@@ -887,15 +887,21 @@ commit; it does not build a release.
   `release`, local HEAD == `origin/main` == `origin/release`, an active
   `release` ruleset requiring `release-promotion-source` from GitHub Actions
   (integration id 15368) with a successful latest check on HEAD, and the pinned
-  repository. It also requires the three version files to agree with a version
-  greater than the highest published release, a non-empty `CHANGELOG.md`
-  section for that version, no existing tag or intended release, and no
-  published release or draft targeting the same commit SHA (duplicate detection
-  resolves releases to commit SHAs, not commit messages). It checks Apple
-  signing/notarization settings and the updater signing key without printing
-  values.
-- The script runs `pnpm build:macos`, verifies `codesign` (including a Developer
-  ID Application authority), `xcrun stapler validate`, and `spctl`, stages
+  repository. The promotion gate checks that the effective branch rules include
+  every template protection (deletion, non-fast-forward, linear history, signed
+  commits, and the required check) and that each source ruleset is actively
+  enforced with empty bypass actors. It also requires the three version files to
+  agree with a version greater than the highest published release, a non-empty
+  `CHANGELOG.md` section for that version, no existing intended tag/release, and
+  no published release, draft, or repository tag targeting the same commit SHA
+  (duplicate detection resolves releases and tags to commit SHAs, not commit
+  messages). It checks Apple signing/notarization settings and the
+  updater signing key without printing values.
+- The script runs `pnpm build:macos`, explicitly notarizes and staples the
+  outer DMG with `xcrun notarytool` using the validated Apple credentials (Tauri
+  still notarizes the app used by the updater archive), verifies `codesign`
+  (including a Developer ID Application authority), `xcrun stapler validate`,
+  and `spctl` for both the app and DMG, stages
   `Colima.Manager_<version>_<arch>.dmg`,
   `Colima.Manager_<version>_<arch>.app.tar.gz`, its `.sig`, `latest.json`, and
   release notes under ignored `.release-artifacts/`, rechecks state, then runs
@@ -906,7 +912,7 @@ commit; it does not build a release.
 - `.github/workflows/release-promotion-guard.yml`,
   `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
   history, signed commits, required `release-promotion-source` check from
-  integration 15368, no bypass actors), and the 30 Node tests
+  integration 15368, no bypass actors), and the 39 Node tests
   (`pnpm test:release`) make up the guard tooling. `pnpm verify` includes those
   tests.
 - **Bootstrap is pending at this snapshot.** The ruleset has not been applied

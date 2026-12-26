@@ -12,7 +12,9 @@ import {
   PROMOTION_CHECK_NAME,
   RELEASE_BRANCH,
   REPOSITORY,
+  REQUIRED_RELEASE_RULE_TYPES,
   appleApiKeyFileCandidates,
+  buildDmgNotarizationCommand,
   buildLatestJson,
   evaluatePromotionGate,
   evaluateReleaseSource,
@@ -26,6 +28,7 @@ import {
   isFullCommitSha,
   nodeArchToTauriArch,
   parseCargoPackageVersion,
+  redactSecrets,
   releaseAssetNames,
   resolveAppVersion,
   resolveReleaseTarget,
@@ -56,13 +59,14 @@ Options:
 Required state:
   - macOS, CI unset, clean worktree, current branch exactly "release"
   - HEAD == origin/main == origin/release (an exact fast-forward mirror)
-  - active release-branch ruleset requiring "release-promotion-source" from
-    GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}) and a successful
-    check run on HEAD
+  - active release-branch ruleset with all template protections, no bypass actors,
+    requiring "release-promotion-source" from GitHub Actions (integration_id
+    ${GITHUB_ACTIONS_INTEGRATION_ID}), and a successful check run on HEAD
   - package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json agree on a
     version greater than the highest published release
   - a non-empty CHANGELOG.md section for that version
-  - a new tag/release and no release already targeting HEAD (including drafts)
+  - a new tag/release, no release already targeting HEAD (including drafts), and
+    no repository tag pointing at HEAD
 
 Signing environment:
   - TAURI_SIGNING_PRIVATE_KEY (defaults to $HOME/.tauri/colima-manager.key)
@@ -84,7 +88,7 @@ function trimForDisplay(value, limit = 2000) {
   return trimmed.length > limit ? `${trimmed.slice(0, limit)}\n...` : trimmed;
 }
 
-function runCommand(command, args, { env = process.env, inherit = false, cwd = ROOT } = {}) {
+function runCommand(command, args, { env = process.env, inherit = false, cwd = ROOT, secrets = [] } = {}) {
   const result = spawnSync(command, args, {
     cwd,
     env,
@@ -93,14 +97,20 @@ function runCommand(command, args, { env = process.env, inherit = false, cwd = R
     maxBuffer: 64 * 1024 * 1024,
   });
 
+  const commandLine = `${command} ${args.join(' ')}`;
   if (result.error) {
-    throw new Error(`Could not run ${command} ${args.join(' ')}: ${result.error.message}`);
+    throw new Error(redactSecrets(`Could not run ${commandLine}: ${result.error.message}`, secrets));
   }
   if (result.status !== 0) {
-    const details = inherit ? '' : trimForDisplay(`${result.stderr ?? ''}\n${result.stdout ?? ''}`);
+    const details = inherit
+      ? ''
+      : trimForDisplay(redactSecrets(`${result.stderr ?? ''}\n${result.stdout ?? ''}`, secrets));
     throw new Error(
-      `Command failed (${result.status ?? result.signal ?? 'unknown'}): ${command} ${args.join(' ')}` +
-        `${details ? `\n${details}` : ''}`,
+      redactSecrets(
+        `Command failed (${result.status ?? result.signal ?? 'unknown'}): ${commandLine}` +
+          `${details ? `\n${details}` : ''}`,
+        secrets,
+      ),
     );
   }
 
@@ -181,6 +191,32 @@ function listBranchRules() {
   return flattenSlurpedPages(pages);
 }
 
+function fetchRulesetDetails(rules) {
+  const ids = [
+    ...new Set(
+      (Array.isArray(rules) ? rules : [])
+        .filter((rule) => REQUIRED_RELEASE_RULE_TYPES.includes(rule?.type))
+        .map((rule) => rule?.ruleset_id)
+        .filter(
+          (id) =>
+            (typeof id === 'number' && Number.isInteger(id) && id > 0) ||
+            (typeof id === 'string' && id.trim() !== ''),
+        ),
+    ),
+  ];
+
+  return ids.map((id) => {
+    try {
+      return ghApiJson(apiPath(`rulesets/${encodeURIComponent(id)}`));
+    } catch (error) {
+      throw new Error(
+        `Could not read the release ruleset (id ${id}) via gh api; the gate needs its enforcement and bypass_actors ` +
+          `fields.\n${error.message}`,
+      );
+    }
+  });
+}
+
 function listCheckRuns(sha) {
   const pages = ghApiJson(apiPath(`commits/${sha}/check-runs?per_page=100`), {
     paginate: true,
@@ -192,6 +228,14 @@ function listCheckRuns(sha) {
 function listReleases() {
   const pages = ghApiJson(apiPath('releases?per_page=100'), { paginate: true, slurp: true });
   return flattenSlurpedPages(pages);
+}
+
+function listTags() {
+  const pages = ghApiJson(apiPath('tags?per_page=100'), { paginate: true, slurp: true });
+  return flattenSlurpedPages(pages).map((tag) => ({
+    name: typeof tag?.name === 'string' ? tag.name : '',
+    sha: tag?.commit?.sha,
+  }));
 }
 
 function resolveTagCommit(tag) {
@@ -233,14 +277,17 @@ async function runRemoteGuards({ gitState, repository, version }) {
   if (!source.ok) return { ok: false, problems: source.problems, source };
 
   const rules = listBranchRules();
+  const rulesets = fetchRulesetDetails(rules);
   const checkRuns = listCheckRuns(gitState.headSha);
-  const gate = evaluatePromotionGate({ headSha: gitState.headSha, rules, checkRuns });
+  const gate = evaluatePromotionGate({ headSha: gitState.headSha, rules, rulesets, checkRuns });
   const releases = listReleases();
+  const tags = listTags();
   const versionOrder = evaluateVersionOrder({ version, releases });
   const conflicts = await inspectReleaseConflicts({
     releases,
     headSha: gitState.headSha,
     intendedTag: version,
+    tags,
     resolveTagCommit,
     resolveCommitish,
   });
@@ -494,8 +541,50 @@ function verifySignedBundle({ appPath, dmgPath }) {
   ]);
   check('Gatekeeper assessment of the app (spctl)', 'spctl', ['--assess', '--type', 'execute', '--verbose=4', appPath]);
   check('codesign verification of the DMG', 'codesign', ['--verify', '--verbose=2', dmgPath]);
+  check('notarization ticket validation of the DMG (xcrun stapler validate)', 'xcrun', [
+    'stapler',
+    'validate',
+    dmgPath,
+  ]);
+  check('Gatekeeper assessment of the DMG (spctl)', 'spctl', [
+    '--assess',
+    '--type',
+    'open',
+    '--context',
+    'context:primary-signature',
+    '--verbose=4',
+    dmgPath,
+  ]);
 
   if (problems.length > 0) block(problems);
+}
+
+function notarizeAndStapleDmg({ dmgPath, signing }) {
+  const request = buildDmgNotarizationCommand({
+    dmgPath,
+    notarizationMethod: signing.notarizationMethod,
+    env: process.env,
+    apiKeyPath: signing.apiKeyPath,
+  });
+  const submitted = runCommand(request.command, request.args, { secrets: request.secrets });
+
+  let status = null;
+  try {
+    const parsed = JSON.parse(submitted.stdout);
+    if (typeof parsed?.status === 'string') status = parsed.status;
+  } catch {
+    // The explicit status check below fails closed when notarytool did not return JSON.
+  }
+  if (status !== 'Accepted') {
+    block([
+      `Apple notarization of the DMG did not report status "Accepted"` +
+        `${status ? ` (got ${JSON.stringify(status)})` : ' (unexpected notarytool output)'}. ` +
+        'Refusing to upload; inspect the notarytool result before retrying.',
+    ]);
+  }
+
+  runCommand('xcrun', ['stapler', 'staple', dmgPath]);
+  console.log('  notarized and stapled: DMG');
 }
 
 function stageAssets({ bundle, names, notes, version, arch }) {
@@ -653,6 +742,7 @@ async function main(options) {
   runCommand('pnpm', ['build:macos'], { env: signing.buildEnv, inherit: true });
 
   const bundle = locateBundleArtifacts({ productName, version, arch, buildStartedAt });
+  notarizeAndStapleDmg({ dmgPath: bundle.dmgPath, signing });
   verifySignedBundle(bundle);
   const staged = stageAssets({ bundle, names, notes, version, arch });
 
@@ -745,10 +835,13 @@ async function main(options) {
   }
 
   if (afterProblems.length === 0) {
+    const tagsAfter = listTags();
     const afterConflicts = await inspectReleaseConflicts({
       releases: releasesAfter.filter((release) => release.id !== draft.id),
       headSha: gitState.headSha,
       intendedTag: null,
+      tags: tagsAfter,
+      ignoreTagNames: [version],
       resolveTagCommit,
       resolveCommitish,
     });
