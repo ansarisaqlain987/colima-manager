@@ -1,4 +1,10 @@
-import { PROFILE_PRESETS, parseGibLabel, type ColimaProfile, type StartOptions } from '../lib/colima';
+import {
+  PROFILE_PRESETS,
+  parseGibLabel,
+  type ColimaProfile,
+  type StartOptionField,
+  type StartOptions,
+} from '../lib/colima';
 
 const ARCH_OPTIONS = [
   { value: '', label: 'Colima default' },
@@ -23,7 +29,7 @@ const MOUNT_OPTIONS = [
 interface StartOptionsFieldsProps {
   idPrefix: string;
   options: StartOptions;
-  onChange: (_field: keyof StartOptions, _value: string) => void;
+  onChange: (_field: StartOptionField, _value: string) => void;
   onPreset: (_cpu: string, _memory: string) => void;
   disabled: boolean;
   showProfileName: boolean;

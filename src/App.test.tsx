@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { STATUS_REFRESH_INTERVAL_MS } from './hooks/useColima';
 import {
+  EMPTY_START_OPTIONS,
   ONBOARDING_STORAGE_KEY,
   type ColimaDiagnostics,
   type ColimaProfile,
   type ColimaProfileList,
   type ColimaStatus,
+  type KubernetesInfo,
   type MacosSettings,
 } from './lib/colima';
 
@@ -95,10 +97,27 @@ const DIAGNOSTICS: ColimaDiagnostics = {
   selected_profile: 'default',
 };
 
+function kubernetesInfo(overrides: Partial<KubernetesInfo> = {}): KubernetesInfo {
+  return {
+    profile: 'default',
+    enabled: null,
+    version: null,
+    port: null,
+    context_name: 'colima',
+    kubeconfig_path: '/Users/test/.kube/config',
+    kubeconfig_exists: false,
+    kubectl_available: true,
+    config_path: '/Users/test/.colima/default/colima.yaml',
+    config_error: null,
+    ...overrides,
+  };
+}
+
 function defaultHandlers(): Record<string, Handler> {
   return {
     list_colima_profiles: () => PROFILE_LIST,
     get_colima_status: () => STOPPED,
+    get_kubernetes_info: () => kubernetesInfo(),
     get_diagnostics: () => DIAGNOSTICS,
     colima_start: () => undefined,
     colima_stop: () => undefined,
@@ -110,6 +129,8 @@ function defaultHandlers(): Record<string, Handler> {
     cancel_colima_operation: () => true,
     open_install_guide: () => undefined,
     open_update_guide: () => undefined,
+    open_kubernetes_guide: () => undefined,
+    open_k3s_requirements: () => undefined,
     get_macos_settings: () => ({ launch_at_login: false, open_window_at_launch: true }),
     set_launch_at_login: (args) => (args as { enabled: boolean }).enabled,
     set_open_window_at_launch: (args) => (args as { enabled: boolean }).enabled,
@@ -1021,6 +1042,461 @@ describe('onboarding and start options', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Disk can only grow/);
     expect(api.invoke).not.toHaveBeenCalledWith('colima_start', expect.anything());
+  });
+});
+
+function lastStartArgs(): Record<string, unknown> | undefined {
+  const starts = api.invoke.mock.calls.filter(([command]) => command === 'colima_start') as [
+    string,
+    { args?: Record<string, unknown> },
+  ][];
+  return starts[starts.length - 1]?.[1].args;
+}
+
+describe('Kubernetes panel', () => {
+  it('shows live running and enabled-for-next-start states with details', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...RUNNING_PROFILE, kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_colima_status = () => ({ ...RUNNING, kubernetes: true });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: true });
+    render(<App />);
+    await waitForStatus('Running');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByText('Running')).toBeInTheDocument();
+    expect(within(region).getByText('Enabled for next start')).toBeInTheDocument();
+    expect(await within(region).findByText('colima')).toBeInTheDocument();
+    expect(api.invoke).toHaveBeenCalledWith('get_kubernetes_info', { profile: 'default' });
+  });
+
+  it('shows Unknown and an indeterminate toggle when saved Kubernetes state is unavailable', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    const toggle = within(region).getByRole('checkbox', { name: 'Kubernetes for next start' });
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('get_kubernetes_info', { profile: 'default' }));
+    expect(within(region).getByText('Unknown')).toBeInTheDocument();
+    expect(within(region).getByText('Not running')).toBeInTheDocument();
+    await waitFor(() => expect(toggle).toBePartiallyChecked());
+    expect(toggle).toBeEnabled();
+  });
+
+  it('shows a mismatch when Kubernetes is enabled for next start but not running now', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...RUNNING_PROFILE, kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_colima_status = () => ({ ...RUNNING, kubernetes: false });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: true });
+    render(<App />);
+    await waitForStatus('Running');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByText('Enabled for next start')).toBeInTheDocument();
+    expect(within(region).getByText('Not running')).toBeInTheDocument();
+    expect(
+      await within(region).findByText(/enabled for the next start but is not running in this VM/),
+    ).toBeInTheDocument();
+  });
+
+  it('disables the toggle while running and warns when the next start would disable Kubernetes', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...RUNNING_PROFILE, kubernetes: false }],
+      selected_profile: 'default',
+    });
+    handlers.get_colima_status = () => ({ ...RUNNING, kubernetes: true });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: false });
+    render(<App />);
+    await waitForStatus('Running');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    const toggle = within(region).getByRole('checkbox', { name: 'Kubernetes for next start' });
+    expect(toggle).toBeDisabled();
+    expect(within(region).getByText('Stop this profile to change Kubernetes for the next start.')).toBeInTheDocument();
+    expect(within(region).getByText('Running')).toBeInTheDocument();
+    expect(within(region).getByText('Disabled for next start')).toBeInTheDocument();
+    expect(await within(region).findByText(/running now, but it is disabled for the next start/)).toBeInTheDocument();
+  });
+
+  it('updates the Kubernetes preference and passes it to the next colima_start', async () => {
+    const profile = { ...DEFAULT_PROFILE, kubernetes: false };
+    handlers.list_colima_profiles = () => ({ profiles: [profile], selected_profile: 'default' });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: false });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('get_kubernetes_info', { profile: 'default' }));
+    const toggle = within(region).getByRole('checkbox', { name: 'Kubernetes for next start' });
+    expect(toggle).not.toBeChecked();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(
+      (JSON.parse(localStorage.getItem('colima-manager:start-options:default') ?? '{}') as { kubernetes?: unknown })
+        .kubernetes,
+    ).toBe('enable');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(lastStartArgs()?.kubernetes).toBe(true));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(
+      (JSON.parse(localStorage.getItem('colima-manager:start-options:default') ?? '{}') as { kubernetes?: unknown })
+        .kubernetes,
+    ).toBe('disable');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(lastStartArgs()?.kubernetes).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+  });
+
+  it('derives the Kubernetes preference and start flag from the saved profile config', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: true });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).toBeChecked();
+    expect(screen.getByText(/colima start .* --kubernetes$/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(lastStartArgs()).toMatchObject({ profile: 'default', kubernetes: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+  });
+
+  it('derives Kubernetes from the profile when stored options predate the field', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: true });
+    localStorage.setItem(
+      'colima-manager:start-options:default',
+      JSON.stringify({ profile: '', cpu: '4', memory: '8', disk: '', arch: '', containerRuntime: '', mountType: '' }),
+    );
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    await waitFor(() => expect(screen.getByLabelText('CPUs')).toHaveValue(4));
+    expect(screen.getByText(/colima start --profile default --cpus 4 --memory 8 .* --kubernetes$/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(lastStartArgs()).toMatchObject({ cpu: 4, memory: 8, kubernetes: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+  });
+
+  it('honours explicitly stored Kubernetes preferences per profile', async () => {
+    const devProfile = { ...DEFAULT_PROFILE, name: 'dev', kubernetes: true };
+    let selected = 'default';
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, kubernetes: true }, devProfile],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+    };
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: true });
+    localStorage.setItem(
+      'colima-manager:start-options:default',
+      JSON.stringify({ ...EMPTY_START_OPTIONS, kubernetes: 'disable' }),
+    );
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    let region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'dev profile' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'dev profile' })).toBeChecked());
+    await waitForStatus('Stopped');
+    region = await screen.findByRole('region', { name: 'Kubernetes' });
+    await waitFor(() =>
+      expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).toBeChecked(),
+    );
+  });
+
+  it('shows copyable context and kubeconfig details and warns about a missing kubeconfig and kubectl', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_kubernetes_info = () =>
+      kubernetesInfo({
+        enabled: true,
+        context_name: 'colima',
+        kubeconfig_path: '/Users/test/.kube/config',
+        kubeconfig_exists: false,
+        kubectl_available: false,
+        version: 'v1.31.1+k3s1',
+        port: 6443,
+      });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(await within(region).findByText('colima')).toBeInTheDocument();
+    expect(within(region).getByText('/Users/test/.kube/config')).toBeInTheDocument();
+    expect(within(region).getByText(/not created yet/i)).toBeInTheDocument();
+    expect(within(region).getByText('brew install kubectl')).toBeInTheDocument();
+    expect(within(region).getByText('v1.31.1+k3s1')).toBeInTheDocument();
+    expect(within(region).getByText('6443')).toBeInTheDocument();
+
+    fireEvent.click(within(region).getByRole('button', { name: 'Copy context name' }));
+    await waitFor(() => expect(clipboardWriteText).toHaveBeenCalledWith('colima'));
+    fireEvent.click(within(region).getByRole('button', { name: 'Copy kubeconfig path' }));
+    await waitFor(() => expect(clipboardWriteText).toHaveBeenCalledWith('/Users/test/.kube/config'));
+  });
+
+  it('opens the Kubernetes guide and k3s requirements through Tauri commands', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+
+    fireEvent.click(within(region).getByRole('button', { name: 'Colima Kubernetes guide' }));
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('open_kubernetes_guide'));
+    fireEvent.click(within(region).getByRole('button', { name: 'k3s requirements' }));
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('open_k3s_requirements'));
+  });
+
+  it('reports failures opening Kubernetes documentation in the action alert', async () => {
+    handlers.open_kubernetes_guide = () => Promise.reject(new Error('no browser'));
+    render(<App />);
+    await waitForStatus('Stopped');
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+
+    fireEvent.click(within(region).getByRole('button', { name: 'Colima Kubernetes guide' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the Kubernetes guide: no browser');
+  });
+
+  it('shows Kubernetes info loading and load-error states and retries', async () => {
+    const pending = deferred<KubernetesInfo>();
+    let calls = 0;
+    handlers.get_kubernetes_info = () => {
+      calls += 1;
+      return calls === 1 ? pending.promise : kubernetesInfo({ enabled: true });
+    };
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByText('Loading Kubernetes details…')).toBeInTheDocument();
+    await act(async () => {
+      pending.reject(new Error('config unreadable'));
+      await Promise.resolve();
+    });
+    expect(await within(region).findByRole('alert')).toHaveTextContent(
+      'Could not load Kubernetes details: config unreadable',
+    );
+
+    fireEvent.click(within(region).getByRole('button', { name: 'Retry' }));
+    expect(await within(region).findByText('colima')).toBeInTheDocument();
+    await waitFor(() => expect(within(region).queryByRole('alert')).not.toBeInTheDocument());
+    expect(calls).toBe(2);
+  });
+
+  it('shows config errors and keeps the next-start state unknown', async () => {
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: null, config_error: 'colima.yaml is malformed' });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(await within(region).findByText(/colima.yaml is malformed/)).toBeInTheDocument();
+    expect(within(region).getByText('Unknown')).toBeInTheDocument();
+  });
+
+  it('disables the toggle while another operation is in progress', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    const toggle = within(region).getByRole('checkbox', { name: 'Kubernetes for next start' });
+    expect(toggle).toBeEnabled();
+
+    const start = deferred<void>();
+    handlers.colima_start = () => start.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(toggle).toBeDisabled());
+    expect(within(region).getByText(/Wait for the current operation to finish/)).toBeInTheDocument();
+
+    await act(async () => {
+      start.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+  });
+
+  it('keeps the panel visible with disabled controls when Colima status is unavailable', async () => {
+    handlers.get_colima_status = () => Promise.reject(new Error('status permission denied'));
+    render(<App />);
+    await waitForStatus('Unavailable');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).toBeDisabled();
+    expect(within(region).getByText(/Colima status is unavailable/)).toBeInTheDocument();
+    expect(within(region).getByRole('button', { name: 'Colima Kubernetes guide' })).toBeEnabled();
+  });
+
+  it('disables the toggle for a runtime that does not support Kubernetes', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, container_runtime: 'incus' }],
+      selected_profile: 'default',
+    });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).toBeDisabled();
+    expect(await within(region).findByText(/runtime is incus/)).toBeInTheDocument();
+  });
+
+  it('treats docker+k3s as Kubernetes-capable and strips the suffix from start args', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, container_runtime: 'docker+k3s', kubernetes: true }],
+      selected_profile: 'default',
+    });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: true });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).toBeEnabled();
+    expect(screen.getByText(/--runtime docker --kubernetes$/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(lastStartArgs()?.container_runtime).toBe('docker'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+  });
+
+  it('allows enabling Kubernetes with a caution when the runtime is not reported', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...DEFAULT_PROFILE, container_runtime: null }],
+      selected_profile: 'default',
+    });
+    render(<App />);
+    await waitForStatus('Stopped');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByRole('checkbox', { name: 'Kubernetes for next start' })).toBeEnabled();
+    expect(within(region).getByText(/did not report this profile's container runtime/)).toBeInTheDocument();
+  });
+
+  it('uses the live status for the live tile even when the config says otherwise', async () => {
+    handlers.list_colima_profiles = () => ({
+      profiles: [{ ...RUNNING_PROFILE, kubernetes: false }],
+      selected_profile: 'default',
+    });
+    handlers.get_colima_status = () => ({ ...RUNNING, kubernetes: null });
+    handlers.get_kubernetes_info = () => kubernetesInfo({ enabled: false });
+    render(<App />);
+    await waitForStatus('Running');
+
+    const region = await screen.findByRole('region', { name: 'Kubernetes' });
+    expect(within(region).getByText('Unknown')).toBeInTheDocument();
+    expect(within(region).getByText('Disabled for next start')).toBeInTheDocument();
+    expect(within(region).queryByText('Running')).not.toBeInTheDocument();
+  });
+});
+
+describe('Kubernetes failure guidance', () => {
+  it('shows port guidance and dismisses it with the error', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    handlers.colima_start = () =>
+      Promise.reject(new Error('error starting kubernetes: listen tcp :6443: bind: address already in use'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    const guidance = await screen.findByRole('region', { name: 'Kubernetes start troubleshooting' });
+    expect(
+      within(guidance).getByRole('heading', { name: 'Kubernetes could not start: the API port is in use' }),
+    ).toBeInTheDocument();
+    expect(guidance).toHaveTextContent(/different Kubernetes port/);
+    expect(screen.getByRole('alert')).toHaveTextContent('error starting kubernetes');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
+  });
+
+  it('shows memory guidance from the operation log and clears it when a new action starts', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    const pendingStart = deferred<void>();
+    handlers.colima_start = () => pendingStart.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    await waitFor(() => expect(listeners.has('colima-operation-output')).toBe(true));
+    emit('colima-operation-output', {
+      action: 'start',
+      stream: 'stderr',
+      line: 'Out of memory: Killed process 123 (k3s)',
+    });
+    await act(async () => {
+      pendingStart.reject(new Error('error starting kubernetes: exit status 1'));
+      await Promise.resolve();
+    });
+
+    const guidance = await screen.findByRole('region', { name: 'Kubernetes start troubleshooting' });
+    expect(
+      within(guidance).getByRole('heading', { name: 'Kubernetes could not start: not enough memory' }),
+    ).toBeInTheDocument();
+    expect(guidance).toHaveTextContent(/2 CPU and 2 GiB/);
+
+    const next = deferred<void>();
+    handlers.colima_start = () => next.promise;
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
+    expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      next.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeEnabled());
+  });
+
+  it('lists common causes for a generic Kubernetes failure and opens its docs', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    handlers.colima_start = () => Promise.reject(new Error('error starting kubernetes: exit status 1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    const guidance = await screen.findByRole('region', { name: 'Kubernetes start troubleshooting' });
+    expect(within(guidance).getByRole('heading', { name: 'Kubernetes did not start' })).toBeInTheDocument();
+    expect(within(guidance).getByText(/Common causes include/)).toBeInTheDocument();
+    expect(within(guidance).getByText('the Kubernetes API port is already in use')).toBeInTheDocument();
+    expect(within(guidance).getByText('the VM does not have enough memory')).toBeInTheDocument();
+    expect(within(guidance).getByText('kubectl is not installed or not on PATH')).toBeInTheDocument();
+
+    fireEvent.click(within(guidance).getByRole('button', { name: 'k3s requirements' }));
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('open_k3s_requirements'));
+  });
+
+  it('shows kubectl install guidance for a missing-kubectl failure', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    handlers.colima_start = () => Promise.reject(new Error('kubectl: command not found'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    const guidance = await screen.findByRole('region', { name: 'Kubernetes start troubleshooting' });
+    expect(within(guidance).getByRole('heading', { name: 'kubectl was not found' })).toBeInTheDocument();
+    expect(within(guidance).getByText('brew install kubectl')).toBeInTheDocument();
+  });
+
+  it('does not show Kubernetes guidance for unrelated errors', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    handlers.colima_start = () => Promise.reject(new Error('address already in use'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('address already in use');
+    expect(screen.queryByRole('region', { name: 'Kubernetes start troubleshooting' })).not.toBeInTheDocument();
   });
 });
 

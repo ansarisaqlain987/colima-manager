@@ -223,6 +223,7 @@ pub(crate) fn build_start_flags(options: ColimaStartArgs) -> Result<Vec<String>,
         arch,
         container_runtime,
         mount_type,
+        kubernetes,
     } = options;
     let mut flags = vec!["start".to_string()];
 
@@ -269,6 +270,13 @@ pub(crate) fn build_start_flags(options: ColimaStartArgs) -> Result<Vec<String>,
         flags.push("--mount-type".to_string());
         flags.push(mount_type);
     }
+    if let Some(kubernetes) = kubernetes {
+        flags.push(if kubernetes {
+            "--kubernetes".to_string()
+        } else {
+            "--kubernetes=false".to_string()
+        });
+    }
 
     Ok(flags)
 }
@@ -289,6 +297,8 @@ pub(crate) struct ColimaStartArgs {
     pub(crate) container_runtime: Option<String>,
     #[serde(default)]
     pub(crate) mount_type: Option<String>,
+    #[serde(default)]
+    pub(crate) kubernetes: Option<bool>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

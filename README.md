@@ -1,17 +1,20 @@
 # Colima Manager
 
-A desktop application for managing [Colima](https://github.com/colima-dev/colima) built with Tauri 2, React 19, TypeScript, and Rust.
+A desktop application for managing [Colima](https://github.com/abiosoft/colima) built with Tauri 2, React 19, TypeScript, and Rust.
 
 Features include multi-profile management, start configuration with presets,
 auto-refreshing status, streamed operation logs with cancellation, confirmed
 restart/update/prune/delete lifecycle actions, and first-run/diagnostics
-guidance. macOS integration adds launch-at-login and open-window-at-launch
-settings, single-instance window focusing, notifications for operations
-finished while the window is hidden or minimized, and a tray tooltip that shows
-the selected profile and status with a Refresh item. Stop and other lifecycle
-actions explain their impact in accessible dialogs; Delete requires typing the
-profile name, and Stop warns about Kubernetes and offers a warned force-stop
-option.
+guidance. A per-profile Kubernetes panel compares live status with the saved
+config, lets a stopped profile enable, disable, or inherit Kubernetes for the
+next start, shows context/kubeconfig details, and offers troubleshooting
+guidance for common start failures. macOS integration adds launch-at-login and
+open-window-at-launch settings, single-instance window focusing, notifications
+for operations finished while the window is hidden or minimized, and a tray
+tooltip that shows the selected profile and status with a Refresh item. Stop
+and other lifecycle actions explain their impact in accessible dialogs; Delete
+requires typing the profile name, and Stop warns about Kubernetes and offers a
+warned force-stop option.
 
 > Before making any changes, read `AGENTS.md` for repository conventions and
 > workflow, then use the [developer documentation](docs/README.md) for
@@ -32,7 +35,8 @@ option.
 - [Node.js](https://nodejs.org/) with [pnpm](https://pnpm.io/)
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Xcode](https://developer.apple.com/xcode/) (macOS)
-- [Colima](https://github.com/colima-dev/colima#installation) (required for the app to manage a VM)
+- [Colima](https://github.com/abiosoft/colima#installation) (required for the app to manage a VM)
+- `kubectl` on `PATH` (optional, for managing Kubernetes clusters from the Mac; the app only checks that it exists)
 - Docker (optional, for the containerized CI checks)
 
 ### Install

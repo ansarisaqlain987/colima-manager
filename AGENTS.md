@@ -1,7 +1,7 @@
 # Colima Manager — Agent Notes
 
 Tauri 2 + React 19 + TypeScript 5.8 + Vite 7 desktop app for managing a local
-[Colima](https://github.com/colima-dev/colima) VM. It is a **macOS menu-bar
+[Colima](https://github.com/abiosoft/colima) VM. It is a **macOS menu-bar
 accessory app**: it has no Dock icon, always shows its window on first launch,
 and otherwise follows the **Open window at launch** preference (default off).
 
@@ -15,7 +15,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `865598d`
+Read the relevant source before editing. The docs describe `main` @ `f2cd46d`
 (2026-12-26). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -26,19 +26,21 @@ use it as source material for tracked documentation.
 ## How the app works
 
 - React UI in `src/App.tsx` and `src/components/` uses the `useColima` hook for
-  state and invokes the profile, diagnostics, operation, guide, and macOS
-  settings commands:
-  `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
-  `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
-  `colima_restart`, `colima_update`, `colima_prune`, `colima_delete`,
-  `open_install_guide`, `open_update_guide`, `get_macos_settings`,
-  `set_launch_at_login`, and `set_open_window_at_launch`.
+  state and invokes the profile, diagnostics, operation, Kubernetes, guide, and
+  macOS settings commands: `get_colima_status`, `get_kubernetes_info`,
+  `list_colima_profiles`, `set_selected_profile`, `cancel_colima_operation`,
+  `get_diagnostics`, `colima_start`, `colima_stop`, `colima_restart`,
+  `colima_update`, `colima_prune`, `colima_delete`, `open_install_guide`,
+  `open_update_guide`, `open_kubernetes_guide`, `open_k3s_requirements`,
+  `get_macos_settings`, `set_launch_at_login`, and
+  `set_open_window_at_launch`.
 - Rust in `src-tauri/src/lib.rs` builds the tray, runs the installed `colima`
   CLI via the shared operation runner, and streams output to the UI. Pure
   parsing/argument helpers live in `src-tauri/src/cli.rs`, startup settings in
-  `src-tauri/src/settings.rs`, and notification gating/copy in
-  `src-tauri/src/notifications.rs`; `main.rs` only fixes `PATH` and starts the
-  library.
+  `src-tauri/src/settings.rs`, notification gating/copy in
+  `src-tauri/src/notifications.rs`, and read-only Kubernetes config, kubeconfig,
+  and `kubectl` inspection in `src-tauri/src/kubernetes.rs`; `main.rs` only
+  fixes `PATH` and starts the library.
 - The tray is built in Rust from the dedicated `icons/tray-template.png`
   template icon, shows `Colima Manager — <profile>: Running|Stopped|Unavailable`
   in its tooltip (`Checking…` initially), and can start/stop Colima without
@@ -68,6 +70,21 @@ use it as source material for tracked documentation.
   a new-profile flow, prefilled start options with presets, a command preview,
   a stale/updating status treatment, a health/diagnostics panel, and a
   phase/elapsed/cancel-capable activity drawer.
+- The selected profile's **Kubernetes** panel keeps live `status.kubernetes`
+  (true only while active; null when stopped) separate from saved
+  `kubernetes.enabled`, which `get_kubernetes_info` reads from
+  `<config-base>/<profile>/colima.yaml` without running `colima`.
+  `load_colima_profiles` enriches `ColimaProfile.kubernetes` from that config;
+  upstream `colima list --json` has no `kubernetes` field. The panel's switch is
+  the per-profile tri-state `StartOptions.kubernetes`
+  (`inherit`/`enable`/`disable`): true emits one `--kubernetes` token, false
+  emits one `--kubernetes=false` token, and inherit omits it (never
+  `--kubernetes=true`). The switch is disabled while running/busy, when status
+  is unavailable, and for runtimes other than docker/containerd; `docker+k3s`
+  and `containerd+k3s` are normalized by stripping `+k3s`. The panel shows
+  context/kubeconfig/version/port details, a kubeconfig-not-created note, a
+  missing-`kubectl` warning, guide buttons, and Kubernetes start-failure
+  guidance. `kubectl` availability is a PATH lookup only; nothing runs it.
 - Stop and lifecycle actions open confirmation dialogs: Stop warns about
   running containers and Kubernetes and offers a warned force-stop checkbox;
   Restart and Update are available only while running, Prune whenever status is
@@ -91,7 +108,8 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
 
 - `src/main.tsx` — React entry; `src/App.tsx` — UI; `src/App.css` — styling.
 - `src/components/` — `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`,
-  `ActivityPanel`, `LifecycleActions`, `LifecycleDialog`, `MacosSettingsPanel`.
+  `ActivityPanel`, `KubernetesPanel`, `KubernetesFailureGuidance`,
+  `LifecycleActions`, `LifecycleDialog`, `MacosSettingsPanel`.
 - `src/hooks/useColima.ts` — status/action state, invokes, events, polling;
   `src/lib/colima.ts` — shared types and pure start/diagnostics helpers.
 - `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
@@ -101,7 +119,8 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   tray, and window events; `src-tauri/src/cli.rs` — pure CLI parsers,
   validators, option DTOs, and argument builders; `src-tauri/src/settings.rs` —
   startup settings store; `src-tauri/src/notifications.rs` — hidden-window
-  notification decisions and copy.
+  notification decisions and copy; `src-tauri/src/kubernetes.rs` — read-only
+  Kubernetes profile config, context/kubeconfig, and `kubectl` PATH inspection.
 - `src-tauri/icons/tray-template.png` — dedicated menu-bar template icon.
 - `src-tauri/src/main.rs` — bootstrap only; keep it small.
 - `src-tauri/tauri.conf.json` — window, CSP, build hooks, bundle settings.
@@ -128,7 +147,9 @@ Rules for new code:
   invalid states. Route every operation through the shared guarded runner, the
   same activity log, cancellation, and timeout.
 - Keep pure `colima` parsing and argument logic in `src-tauri/src/cli.rs`;
-  keep Tauri command registration and orchestration in `lib.rs`.
+  keep Tauri command registration and orchestration in `lib.rs`; keep Kubernetes
+  config/file/PATH inspection in `kubernetes.rs`. Do not run `colima` or
+  `kubectl` to answer Kubernetes panel queries.
 - Persist user settings through `SettingsStore` in `src-tauri/src/settings.rs`
   (not `tauri.conf.json`); keep its JSON fields snake_case and preserve unknown
   keys when saving.
@@ -231,6 +252,21 @@ The full command reference and post-change matrix are in
   closing should not become an exit. Keep the main window `visible:false` and
   keep the single-instance plugin registered first; a second launch or macOS
   reopen should show and focus the existing window.
+- **Kubernetes state has two sources.** Live state is `ColimaStatus.kubernetes`
+  from `colima status --json`; saved next-start state is
+  `kubernetes.enabled` from the profile config via read-only
+  `get_kubernetes_info` (also enriched into `ColimaProfile.kubernetes`). Do not
+  use the saved setting as live status. Config lookup follows Colima's
+  precedence: existing `COLIMA_HOME`, existing `~/.colima`,
+  `$XDG_CONFIG_HOME/colima`, then `~/.colima`. Context is `colima` for the
+  default/`colima`/empty profile and `colima-<name>` otherwise; kubeconfig is
+  the first non-empty `KUBECONFIG` entry, else `~/.kube/config`.
+- **Kubernetes start flags are tri-state.** `kubernetes: None` omits the flag,
+  `Some(true)` adds the single token `--kubernetes`, and `Some(false)` adds the
+  single token `--kubernetes=false`. Never emit `--kubernetes=true`. Keep the
+  frontend preference (`inherit`/`enable`/`disable`), the start form preview,
+  and the Rust builder in sync, and keep the panel toggle out of
+  `StartOptionsFields`.
 
 ## Guardrails
 
