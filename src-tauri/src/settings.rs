@@ -176,6 +176,18 @@ impl Preferences {
     }
 }
 
+/// Snapshot returned by `reset_preferences`.
+///
+/// A persisted reset is a success even when the OS-managed launch-at-login
+/// cleanup could not complete. In that partial outcome the persisted snapshot
+/// is still returned, with a `warning` describing the auto-start state that
+/// was read (or assumed) afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResetPreferencesResult {
+    pub preferences: Preferences,
+    pub warning: Option<String>,
+}
+
 /// In-memory settings store backed by `<app_config_dir>/settings.json`.
 #[derive(Clone)]
 pub struct SettingsStore {

@@ -158,7 +158,7 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
-- The suites contain 61 Rust tests and 107 Vitest tests (81 in
+- The suites contain 61 Rust tests and 111 Vitest tests (85 in
   `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`).
 - Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
   `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
@@ -187,9 +187,11 @@ At this snapshot:
   states, tri-state toggle persistence and storage migration, disabled-state
   rules, `+k3s` runtime handling, copyable details, documentation commands,
   loading/error/retry, failure guidance, and the Preferences dialog's
-  accessibility, focus handling, loading/retry, per-control saving/error state,
-  launch-at-login actual values, default-profile selection, settings-path copy,
-  reset confirmation/outcome/failure, and availability when Colima is missing.
+  accessibility, focus handling (including the reset-confirmation focus
+  handoff), loading/retry, per-control saving/error state, default-profile
+  busy/error feedback, launch-at-login actual values, default-profile
+  selection, settings-path copy, reset confirmation/outcome/partial-warning/
+  failure, and availability when Colima is missing.
   They also cover auto-refresh and interval changes, confirm-before-stop, and
   the notification toggle. `src/lib/colima.test.ts` covers helpers, lifecycle
   argument contracts, cancellation warnings, the type-key contract, Kubernetes
@@ -304,14 +306,17 @@ items that need a built `.app` are called out at the end of the checklist:
 18. In **Preferences**, **Launch at login** toggles the macOS login item (a
     `LaunchAgent`) and reflects the value returned by the backend; confirm the
     login item in System Settings. **Open window at launch** persists across
-    launches. **Default profile** changes the shared selected profile and
-    survives a restart. **Reset to defaults** asks for confirmation, clears the
-    five persisted fields, turns off launch at login, returns the selection to
+    launches. **Default profile** changes the shared selected profile, survives
+    a restart, and shows its own **Saving…** state and inline error. **Reset to
+    defaults** asks for confirmation, moves focus to **Cancel** and restores it
+    to **Reset to defaults** after cancelling or resolving, clears the five
+    persisted fields, turns off launch at login, returns the selection to
     `default` or the first profile where possible, and reports the outcome;
-    cancelling leaves values unchanged. A failed reset shows the error and keeps
-    the previous values displayed. Check that a partial reset error says the
-    persisted reset succeeded but launch-at-login disabling failed when that
-    case is tested; reloading Preferences should then show the persisted reset.
+    cancelling leaves values unchanged. A hard reset failure shows the error and
+    keeps the previous values displayed. A partial reset (persisted reset
+    succeeded but launch-at-login disabling failed) shows the warning, applies
+    the persisted defaults immediately, and still returns the selection to
+    `default` or the first profile.
 19. Change **Refresh interval** and confirm the new cadence applies without a
     restart. Turn **Auto-refresh** off and confirm the timer and focus/visibility
     refreshes stop while manual Refresh, post-action refreshes, and backend
@@ -372,7 +377,7 @@ toggle, preview, and read-only info with injected configs.
 | Launch at login does not take effect                     | Check **Preferences** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                                                                                                        |
 | No notification after an operation                       | Notifications only appear when **Background notifications** is on and the operation finishes while the window is hidden or minimized. Check **Preferences** and **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt.                            |
 | Refresh interval is rejected or reset to 10              | The valid range is 5–300 seconds. `update_preferences` returns `Refresh interval must be between 5 and 300 seconds.` for invalid input; an invalid value already stored in `settings.json` normalizes to 10 on load. Check the message under the interval control.                     |
-| Reset reports launch-at-login failure                    | The persisted preferences were reset before launch at login is disabled. The error states that the reset succeeded but disabling launch at login failed; check **Preferences** → **Launch at login** and the macOS login items, then retry.                                            |
+| Reset reports launch-at-login failure                    | The persisted preferences were reset before launch at login is disabled, so the dialog shows the warning and already reflects the reset defaults. Check **Preferences** → **Launch at login** and the macOS login items, then retry.                                                |
 | `colima` not found when launched from Finder/app bundle  | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                                                                                               |
 | Vite fails with "Port 1420 is already in use"            | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                                                                                              |
 | `pnpm lint:check` cannot create a `pnpm dlx` cache       | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                                                                                                           |

@@ -34,6 +34,11 @@ interface UseColimaOptions {
   refreshIntervalSeconds?: number;
 }
 
+export interface SelectProfileResult {
+  ok: boolean;
+  error: string | null;
+}
+
 export function useColima({
   autoRefresh = true,
   refreshIntervalSeconds = DEFAULT_REFRESH_INTERVAL_SECONDS,
@@ -138,17 +143,22 @@ export function useColima({
   }, [refreshDiagnostics]);
 
   const selectProfile = useCallback(
-    async (profile: string) => {
-      if (actionInFlight.current || operation !== null || profile === selectedProfile) return;
+    async (profile: string): Promise<SelectProfileResult> => {
+      if (actionInFlight.current || operation !== null || profile === selectedProfile) {
+        return { ok: false, error: null };
+      }
 
       requestVersion.current += 1;
       try {
         await invoke('set_selected_profile', { profile });
         await refreshStatus();
         void refreshDiagnostics();
+        return { ok: true, error: null };
       } catch (error) {
+        const message = errorMessage(error);
         setRefreshing(false);
-        setActionError(errorMessage(error));
+        setActionError(message);
+        return { ok: false, error: message };
       }
     },
     [operation, selectedProfile, refreshStatus, refreshDiagnostics],

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useColima } from './hooks/useColima';
-import { usePreferences } from './hooks/usePreferences';
+import { usePreferences, type ResetPreferencesOutcome } from './hooks/usePreferences';
 import { ActivityPanel } from './components/ActivityPanel';
 import { HealthPanel } from './components/HealthPanel';
 import { KubernetesFailureGuidance } from './components/KubernetesFailureGuidance';
@@ -321,9 +321,9 @@ function App() {
 
   const closePreferences = () => setPreferencesOpen(false);
 
-  const handleResetPreferences = async (): Promise<boolean> => {
-    const succeeded = await resetPreferences();
-    if (!succeeded) return false;
+  const handleResetPreferences = async (): Promise<ResetPreferencesOutcome> => {
+    const outcome = await resetPreferences();
+    if (!outcome.resetApplied) return outcome;
     // "Default profile" is the shared selected-profile state, not a persisted
     // preference field. Resetting returns to the profile named default (or the
     // first profile) through the same path as the profile switcher.
@@ -331,7 +331,7 @@ function App() {
     if (!busy && nextProfile && nextProfile.name !== selectedProfile) {
       await selectProfile(nextProfile.name);
     }
-    return true;
+    return outcome;
   };
 
   const appHeader = (
@@ -363,7 +363,7 @@ function App() {
       onUpdate={updatePreferences}
       onReset={handleResetPreferences}
       onSetLaunchAtLogin={setLaunchAtLogin}
-      onSelectProfile={(profile) => void selectProfile(profile)}
+      onSelectProfile={selectProfile}
       onClose={closePreferences}
     />
   ) : null;

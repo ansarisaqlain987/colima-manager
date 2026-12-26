@@ -1,5 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import type { PreferencesControl, PreferencesErrors, PreferencesSaving } from '../hooks/usePreferences';
+import type {
+  PreferencesControl,
+  PreferencesErrors,
+  PreferencesSaving,
+  ResetPreferencesOutcome,
+} from '../hooks/usePreferences';
+import type { SelectProfileResult } from '../hooks/useColima';
 import {
   REFRESH_INTERVAL_OPTIONS,
   errorMessage,
@@ -19,9 +25,9 @@ interface PreferencesDialogProps {
   profileBusy: boolean;
   onRetryLoad: () => void;
   onUpdate: (_patch: PreferencesPatch, _control: PreferencesControl) => Promise<boolean>;
-  onReset: () => Promise<boolean>;
+  onReset: () => Promise<ResetPreferencesOutcome>;
   onSetLaunchAtLogin: (_enabled: boolean) => Promise<boolean>;
-  onSelectProfile: (_profile: string) => void;
+  onSelectProfile: (_profile: string) => Promise<SelectProfileResult>;
   onClose: () => void;
 }
 
@@ -109,16 +115,22 @@ export function PreferencesDialog({
   const confirmStopId = `${idPrefix}-confirm-before-stop`;
   const defaultProfileId = `${idPrefix}-default-profile`;
   const defaultProfileDescriptionId = `${idPrefix}-default-profile-description`;
+  const defaultProfileErrorId = `${idPrefix}-default-profile-error`;
   const launchAtLoginId = `${idPrefix}-launch-at-login`;
   const openWindowId = `${idPrefix}-open-window-at-launch`;
   const settingsPathId = `${idPrefix}-settings-path`;
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const resetStartRef = useRef<HTMLButtonElement>(null);
+  const resetCancelRef = useRef<HTMLButtonElement>(null);
+  const resetWasConfirming = useRef(false);
   const [resetConfirming, setResetConfirming] = useState(false);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [pathCopied, setPathCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   const resetting = saving.reset === true;
 
@@ -127,6 +139,17 @@ export function PreferencesDialog({
     closeRef.current?.focus();
     return () => previouslyFocused?.focus();
   }, []);
+
+  useEffect(() => {
+    if (resetConfirming) {
+      resetCancelRef.current?.focus();
+    } else if (resetWasConfirming.current) {
+      const resetButton = resetStartRef.current;
+      if (resetButton && !resetButton.disabled) resetButton.focus();
+      else closeRef.current?.focus();
+    }
+    resetWasConfirming.current = resetConfirming;
+  }, [resetConfirming]);
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
@@ -183,9 +206,25 @@ export function PreferencesDialog({
 
   const handleReset = async () => {
     setResetMessage(null);
-    const succeeded = await onReset();
+    const outcome = await onReset();
     setResetConfirming(false);
-    if (succeeded) setResetMessage('Preferences reset to defaults. Launch at login was turned off.');
+    if (outcome.resetApplied && !outcome.warning) {
+      setResetMessage('Preferences reset to defaults. Launch at login was turned off.');
+    }
+  };
+
+  const handleSelectProfile = async (profile: string) => {
+    if (profileSaving || resetting) return;
+    setProfileSaving(true);
+    setProfileError(null);
+    try {
+      const result = await onSelectProfile(profile);
+      if (!result.ok && result.error) setProfileError(result.error);
+    } catch (error) {
+      setProfileError(errorMessage(error));
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   const intervalOptions = REFRESH_INTERVAL_OPTIONS.includes(
@@ -348,7 +387,7 @@ export function PreferencesDialog({
                   onChange={(checked) => void onUpdate({ confirm_before_stop: checked }, 'confirm_before_stop')}
                 />
 
-                <div className="preferences-row">
+                <div className="preferences-row" aria-busy={profileSaving || undefined}>
                   <div className="preferences-row-copy">
                     <label className="preferences-label" htmlFor={defaultProfileId}>
                       Default profile
@@ -362,9 +401,14 @@ export function PreferencesDialog({
                       id={defaultProfileId}
                       className="preferences-select"
                       value={profiles.length === 0 ? '' : selectedProfile}
-                      onChange={(event) => onSelectProfile(event.target.value)}
-                      disabled={profileBusy || profiles.length === 0 || resetting}
-                      aria-describedby={defaultProfileDescriptionId}
+                      onChange={(event) => void handleSelectProfile(event.target.value)}
+                      disabled={profileBusy || profileSaving || profiles.length === 0 || resetting}
+                      aria-describedby={
+                        profileError
+                          ? `${defaultProfileDescriptionId} ${defaultProfileErrorId}`
+                          : defaultProfileDescriptionId
+                      }
+                      aria-busy={profileSaving || undefined}
                     >
                       {profiles.length === 0 ? (
                         <option value="">No profiles available</option>
@@ -376,7 +420,17 @@ export function PreferencesDialog({
                         ))
                       )}
                     </select>
+                    {profileSaving && (
+                      <span className="preferences-saving" role="status" aria-live="polite">
+                        Saving…
+                      </span>
+                    )}
                   </div>
+                  {profileError && (
+                    <p className="preferences-field-error" id={defaultProfileErrorId} role="alert">
+                      Could not update Default profile: {profileError}
+                    </p>
+                  )}
                 </div>
               </section>
 
@@ -441,6 +495,7 @@ export function PreferencesDialog({
                 <div className="preferences-reset">
                   {!resetConfirming ? (
                     <button
+                      ref={resetStartRef}
                       type="button"
                       className="btn btn-outline preferences-reset-start"
                       onClick={() => {
@@ -459,6 +514,7 @@ export function PreferencesDialog({
                       </p>
                       <div className="preferences-reset-actions">
                         <button
+                          ref={resetCancelRef}
                           type="button"
                           className="btn btn-outline"
                           onClick={() => setResetConfirming(false)}
@@ -486,7 +542,7 @@ export function PreferencesDialog({
                 </div>
                 {errors.reset && (
                   <p className="preferences-field-error" role="alert">
-                    Could not reset preferences: {errors.reset}
+                    {errors.reset}
                   </p>
                 )}
               </section>

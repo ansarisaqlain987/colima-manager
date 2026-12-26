@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { STATUS_REFRESH_INTERVAL_MS } from './hooks/useColima';
@@ -155,7 +156,7 @@ function defaultHandlers(): Record<string, Handler> {
     },
     reset_preferences: () => {
       currentPreferences = makePreferences();
-      return currentPreferences;
+      return { preferences: currentPreferences, warning: null };
     },
     set_launch_at_login: (args) => {
       const enabled = (args as { enabled: boolean }).enabled;
@@ -1635,6 +1636,38 @@ describe('preferences dialog', () => {
     expect(opener).toHaveFocus();
   });
 
+  it('moves focus into the reset confirmation and restores it after cancelling or resolving', async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const resetStart = await within(dialog).findByRole('button', { name: 'Reset to defaults' });
+
+    resetStart.focus();
+    await user.click(resetStart);
+
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveFocus();
+    expect(within(dialog).getByRole('group', { name: 'Confirm reset preferences' })).toBeInTheDocument();
+
+    // Tab from the last confirmation control stays inside the dialog instead of
+    // escaping to the background Preferences opener.
+    const confirm = within(dialog).getByRole('button', { name: 'Reset preferences' });
+    confirm.focus();
+    await user.tab();
+    expect(within(dialog).getByRole('button', { name: 'Close preferences' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Preferences' })).not.toHaveFocus();
+
+    await user.click(cancel);
+    expect(within(dialog).getByRole('button', { name: 'Reset to defaults' })).toHaveFocus();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reset to defaults' })).toHaveFocus());
+  });
+
   it('saves each preference with only the changed field and applies the returned snapshot', async () => {
     handlers.get_preferences = () => makePreferences();
     const updates: unknown[] = [];
@@ -1831,6 +1864,62 @@ describe('preferences dialog', () => {
     await waitFor(() => expect(select).toHaveValue('docker'));
   });
 
+  it('shows the default profile select as busy while its change is pending', async () => {
+    const pending = deferred<void>();
+    let selected = 'default';
+    handlers.list_colima_profiles = () => ({
+      profiles: [DEFAULT_PROFILE, DOCKER_PROFILE],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+      return pending.promise;
+    };
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const select = await within(dialog).findByRole('combobox', { name: 'Default profile' });
+
+    fireEvent.change(select, { target: { value: 'docker' } });
+    await waitFor(() => expect(select).toBeDisabled());
+    expect(select).toHaveAttribute('aria-busy', 'true');
+    expect(within(dialog).getByText('Saving…')).toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(select).toBeEnabled());
+    await waitFor(() => expect(select).toHaveValue('docker'));
+    expect(within(dialog).queryByText('Saving…')).not.toBeInTheDocument();
+  });
+
+  it('shows a default profile change failure inline in the preferences dialog', async () => {
+    const selected = 'default';
+    handlers.list_colima_profiles = () => ({
+      profiles: [DEFAULT_PROFILE, DOCKER_PROFILE],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = () => Promise.reject(new Error('Could not save the selected profile'));
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const select = await within(dialog).findByRole('combobox', { name: 'Default profile' });
+    expect(select).toHaveValue('default');
+
+    fireEvent.change(select, { target: { value: 'docker' } });
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Could not update Default profile: Could not save the selected profile',
+    );
+    expect(select).toHaveValue('default');
+    expect(select).toBeEnabled();
+    expect(selected).toBe('default');
+  });
+
   it('disables the default profile select when there are no profiles', async () => {
     handlers.list_colima_profiles = () => ({ profiles: [], selected_profile: 'default' });
 
@@ -1878,7 +1967,7 @@ describe('preferences dialog', () => {
         confirm_before_stop: false,
         open_window_at_launch: true,
       });
-    const reset = vi.fn(() => makePreferences());
+    const reset = vi.fn(() => ({ preferences: makePreferences(), warning: null }));
     handlers.reset_preferences = reset;
 
     render(<App />);
@@ -1909,6 +1998,60 @@ describe('preferences dialog', () => {
     expect(api.invoke).not.toHaveBeenCalledWith('update_preferences', expect.anything());
   });
 
+  it('applies the reset snapshot and still returns to the default profile after a partial reset warning', async () => {
+    let selected = 'docker';
+    handlers.list_colima_profiles = () => ({
+      profiles: [DOCKER_PROFILE, DEFAULT_PROFILE],
+      selected_profile: selected,
+    });
+    handlers.set_selected_profile = (args) => {
+      selected = (args as { profile: string }).profile;
+    };
+    handlers.get_preferences = () =>
+      makePreferences({
+        launch_at_login: true,
+        auto_refresh: false,
+        refresh_interval_seconds: 60,
+        notifications_enabled: false,
+        confirm_before_stop: false,
+        open_window_at_launch: true,
+      });
+    const warning = 'Preferences were reset, but launch at login could not be disabled: autostart unavailable';
+    handlers.reset_preferences = () => ({
+      // Launch at login stays on when disabling it failed.
+      preferences: makePreferences({ launch_at_login: true }),
+      warning,
+    });
+
+    render(<App />);
+    await waitForStatus('Stopped');
+    const dialog = openPreferences();
+    const autoRefresh = await within(dialog).findByRole('switch', { name: 'Auto-refresh' });
+    expect(autoRefresh).not.toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toHaveValue('docker');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset to defaults' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset preferences' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(warning);
+    // The backend snapshot is applied immediately, not left stale until restart.
+    expect(within(dialog).getByRole('switch', { name: 'Auto-refresh' })).toBeChecked();
+    expect(within(dialog).getByRole('combobox', { name: 'Refresh interval' })).toHaveValue('10');
+    expect(within(dialog).getByRole('switch', { name: 'Background notifications' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Confirm before stopping' })).toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Open window at launch' })).not.toBeChecked();
+    expect(within(dialog).getByRole('switch', { name: 'Launch at login' })).toBeChecked();
+    expect(
+      within(dialog).queryByText('Preferences reset to defaults. Launch at login was turned off.'),
+    ).not.toBeInTheDocument();
+
+    // The persisted reset succeeded, so the selection still returns to default.
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('set_selected_profile', { profile: 'default' }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('combobox', { name: 'Default profile' })).toHaveValue('default'),
+    );
+  });
+
   it('resets to the first profile when no profile named default exists', async () => {
     let selected = 'other';
     const devProfile: ColimaProfile = { ...DOCKER_PROFILE, name: 'dev' };
@@ -1920,7 +2063,7 @@ describe('preferences dialog', () => {
     handlers.set_selected_profile = (args) => {
       selected = (args as { profile: string }).profile;
     };
-    handlers.reset_preferences = () => makePreferences();
+    handlers.reset_preferences = () => ({ preferences: makePreferences(), warning: null });
 
     render(<App />);
     await waitForStatus('Stopped');

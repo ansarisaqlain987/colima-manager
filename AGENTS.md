@@ -65,12 +65,15 @@ use it as source material for tracked documentation.
   true). Missing fields fall back; malformed JSON falls back to defaults;
   invalid stored intervals normalize to 10; partial `update_preferences` patches
   validate before saving; unknown fields are preserved on update and reset.
-  Reset clears the five persisted fields and disables launch at login. The
-  dialog exposes Status refresh (auto-refresh and interval), Background
+  Reset clears the five persisted fields and disables launch at login; a partial
+  reset returns the reset snapshot with a `warning` and the UI still applies it.
+  The dialog exposes Status refresh (auto-refresh and interval), Background
   notifications, Confirm before stopping, Default profile (the shared
   selected-profile state), Launch at login, Open window at launch, settings-path
   copy, and confirmed reset, with loading/retry and per-control saving/error
-  state. The main window is configured `visible:false` to avoid a flash.
+  state. Reset confirmation moves focus inside the dialog and restores it to
+  **Reset to defaults** afterwards. The main window is configured `visible:false`
+  to avoid a flash.
 - When a guarded operation that runs finishes, Rust posts a notification only
   when `notifications_enabled` is true (default) and the main window is hidden
   or minimized, for both success and failure (`Colima <action> finished` /
@@ -290,11 +293,11 @@ The full command reference and post-change matrix are in
   OS-managed autostart (macOS `LaunchAgent`), is not a `settings.json` entry or
   update-patch field, and is changed only by `set_launch_at_login`.
   `reset_preferences` resets the five persisted fields and disables launch at
-  login (an error notes when reset succeeded but disabling failed). The
-  Preferences dialog shows the resolved settings path; its **Default profile**
-  select is the shared selected-profile state, not a separate stored setting,
-  and a successful reset selects `default`, else the first profile, when
-  possible.
+  login; a partial reset returns the reset snapshot with a `warning` (a hard
+  error means the persisted reset failed). The Preferences dialog shows the
+  resolved settings path; its **Default profile** select is the shared
+  selected-profile state, not a separate stored setting, and a successful reset
+  selects `default`, else the first profile, when possible.
   Notifications require `notifications_enabled` in addition to hidden/minimized
   window gating. Auto-refresh off stops timer and focus/visibility polling but
   not manual, post-action, or status/operation-event refreshes. Stop confirms

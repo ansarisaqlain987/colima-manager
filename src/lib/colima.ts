@@ -17,6 +17,15 @@ export interface Preferences {
   settings_path: string;
 }
 
+/**
+ * Snapshot returned by `reset_preferences`. The persisted reset has succeeded;
+ * `warning` reports a launch-at-login cleanup/readback problem afterwards.
+ */
+export interface ResetPreferencesResult {
+  preferences: Preferences;
+  warning: string | null;
+}
+
 export type PreferencesPatch = Partial<
   Pick<
     Preferences,

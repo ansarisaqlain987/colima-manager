@@ -6,6 +6,7 @@ import {
   preferencesWithDefaults,
   type Preferences,
   type PreferencesPatch,
+  type ResetPreferencesResult,
 } from '../lib/colima';
 
 export type PreferencesControl =
@@ -20,6 +21,13 @@ export type PreferencesControl =
 export type PreferencesSaving = Partial<Record<PreferencesControl, boolean>>;
 export type PreferencesErrors = Partial<Record<PreferencesControl, string>>;
 
+export interface ResetPreferencesOutcome {
+  /** True when the persisted reset succeeded, even if a warning remains. */
+  resetApplied: boolean;
+  /** Set when the reset persisted but launch-at-login cleanup needs attention. */
+  warning: string | null;
+}
+
 export interface PreferencesState {
   preferences: Preferences;
   loading: boolean;
@@ -28,7 +36,7 @@ export interface PreferencesState {
   errors: PreferencesErrors;
   reload: () => Promise<void>;
   updatePreferences: (_patch: PreferencesPatch, _control: PreferencesControl) => Promise<boolean>;
-  resetPreferences: () => Promise<boolean>;
+  resetPreferences: () => Promise<ResetPreferencesOutcome>;
   setLaunchAtLogin: (_enabled: boolean) => Promise<boolean>;
 }
 
@@ -118,18 +126,21 @@ export function usePreferences(): PreferencesState {
     [clearControlError, enqueueMutation, setControlSaving],
   );
 
-  const resetPreferences = useCallback(async (): Promise<boolean> => {
+  const resetPreferences = useCallback(async (): Promise<ResetPreferencesOutcome> => {
     setControlSaving('reset', true);
     clearControlError('reset');
 
     try {
-      const next = await enqueueMutation(() => invoke<Preferences>('reset_preferences'));
-      setPreferences(preferencesWithDefaults(next));
-      setErrors({});
-      return true;
+      const result = await enqueueMutation(() => invoke<ResetPreferencesResult>('reset_preferences'));
+      setPreferences(preferencesWithDefaults(result.preferences));
+      setErrors(result.warning ? { reset: result.warning } : {});
+      return { resetApplied: true, warning: result.warning ?? null };
     } catch (error) {
-      setErrors((current) => ({ ...current, reset: errorMessage(error) }));
-      return false;
+      setErrors((current) => ({
+        ...current,
+        reset: `Could not reset preferences: ${errorMessage(error)}`,
+      }));
+      return { resetApplied: false, warning: null };
     } finally {
       setControlSaving('reset', false);
     }

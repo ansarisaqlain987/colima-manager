@@ -33,7 +33,7 @@ use cli::{
 use kubernetes::KubernetesInfo;
 use notifications::{operation_notification, should_notify_for_window_state};
 use settings::{
-    should_show_main_window, Preferences, PreferencesPatch, SettingsStore,
+    should_show_main_window, Preferences, PreferencesPatch, ResetPreferencesResult, SettingsStore,
     FIRST_RUN_MARKER_FILE_NAME, SETTINGS_FILE_NAME,
 };
 
@@ -1030,31 +1030,41 @@ fn update_preferences(patch: PreferencesPatch, app: AppHandle) -> Result<Prefere
 }
 
 #[tauri::command]
-fn reset_preferences(app: AppHandle) -> Result<Preferences, String> {
+fn reset_preferences(app: AppHandle) -> Result<ResetPreferencesResult, String> {
     let store = app.state::<SettingsStore>();
     let settings_path = preferences_settings_path(store.inner())?;
     let updated = store.reset_preferences()?;
 
     // Launch at login is OS-managed and has to be disabled separately from
-    // the persisted prefs. The persisted reset happens first so its result is
-    // kept even if the autostart plugin reports an error; the error says so.
+    // the persisted prefs. The persisted reset happens first, so its snapshot
+    // is always returned even when the autostart plugin reports a partial
+    // failure; that outcome is carried as a warning so the UI can apply the
+    // reset and still switch away from the old profile selection.
     let autostart = app.autolaunch();
-    if let Err(error) = autostart.disable() {
-        return Err(format!(
-            "Preferences were reset, but launch at login could not be disabled: {error}"
-        ));
-    }
-    let launch_at_login = autostart.is_enabled().map_err(|error| {
-        format!(
-            "Preferences were reset and launch at login was disabled, but the launch-at-login setting could not be read: {error}"
-        )
-    })?;
+    let (launch_at_login, warning) = match autostart.disable() {
+        Ok(()) => match autostart.is_enabled() {
+            Ok(enabled) => (enabled, None),
+            Err(error) => (
+                false,
+                Some(format!(
+                    "Preferences were reset and launch at login was disabled, but the launch-at-login setting could not be read: {error}"
+                )),
+            ),
+        },
+        Err(error) => (
+            // Disabling failed, so assume login autostart is still enabled
+            // unless the plugin can read back a different state.
+            autostart.is_enabled().unwrap_or(true),
+            Some(format!(
+                "Preferences were reset, but launch at login could not be disabled: {error}"
+            )),
+        ),
+    };
 
-    Ok(Preferences::from_settings(
-        &updated,
-        launch_at_login,
-        settings_path,
-    ))
+    Ok(ResetPreferencesResult {
+        preferences: Preferences::from_settings(&updated, launch_at_login, settings_path),
+        warning,
+    })
 }
 
 #[tauri::command]

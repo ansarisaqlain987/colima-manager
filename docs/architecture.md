@@ -179,7 +179,10 @@ state. Mutations are serialized through a queue so an older full `Preferences`
 response cannot overwrite a newer one. The returned snapshot is applied to
 state—for example, launch at login uses the boolean actually read back by the
 backend. A failed mutation keeps the previous value and shows the inline
-error. `preferencesWithDefaults`/`isRefreshIntervalSeconds` in
+error. `resetPreferences` resolves with `{ resetApplied, warning }`: a warning
+means the persisted reset succeeded but launch-at-login cleanup or readback
+did not, and its reset snapshot is still applied (only a hard error means the
+persisted reset failed). `preferencesWithDefaults`/`isRefreshIntervalSeconds` in
 `src/lib/colima.ts` also normalize malformed payloads and intervals, falling
 back to the 10-second default.
 
@@ -286,9 +289,12 @@ back to the 10-second default.
   has its own saving and error state: it is disabled while its own save is in
   flight (the interval also while auto-refresh is saving), shows "Saving…" and
   an inline error, and applies the value returned by the backend, keeping the
-  previous value on failure. During reset all preference controls are disabled
-  and the reset button shows "Resetting…"; its error appears under Settings
-  file. The interval select offers
+  previous value on failure. The **Default profile** select uses that same
+  saving/error treatment for its selection request. During reset all preference
+  controls are disabled and the reset button shows "Resetting…"; its error
+  appears under Settings file. Reset confirmation moves focus to **Cancel** and
+  restores it to **Reset to defaults** on cancel, Escape, or after the reset
+  resolves. The interval select offers
   5, 10, 30, and 60 seconds plus any other valid stored value, and is disabled
   when auto-refresh is off. **Default profile** calls the shared `selectProfile`
   path; it is disabled while busy or with no profiles and is not a separate
@@ -296,9 +302,11 @@ back to the 10-second default.
   by `set_launch_at_login`. **Reset to defaults** clears the five persisted
   fields, disables launch at login, and, after a successful reset, selects
   `default` or the first profile when possible and when no operation is busy;
-  it shows an outcome message. Reset failure avoids changing the selection and
-  shows the error, including the backend note when the persisted reset
-  succeeded but disabling launch at login failed. Copy failures and the tray
+  it shows an outcome message. A hard reset error (the persisted reset failed)
+  keeps the previous values and selection and shows the error; a partial reset
+  (persisted reset succeeded, launch-at-login cleanup warned) applies the
+  returned snapshot, shows the warning under Settings file, and still selects
+  `default` or the first profile. Copy failures and the tray
   reminder (closing the window hides it; use **Open App**) are also shown.
 - **Activity** shows an action-specific phase, elapsed time, live stdout/stderr
   tail, Copy log, and a warning-labelled Cancel operation with an
@@ -341,7 +349,7 @@ Kubernetes config, kubeconfig, and PATH inspection lives in
 | `open_k3s_requirements`   | none                                                    | macOS `open` on `https://docs.k3s.io/installation/requirements`                                                                                             | `Result<(), String>`                |
 | `get_preferences`         | none                                                    | Reads autostart state, the five persisted preferences, and the settings path                                                                                | `Result<Preferences, String>`       |
 | `update_preferences`      | `patch` (`PreferencesPatch`)                            | Validates and persists the present persisted fields (not launch at login); returns the full snapshot                                                        | `Result<Preferences, String>`       |
-| `reset_preferences`       | none                                                    | Resets the five persisted fields, disables launch at login, and returns the snapshot; errors note a partial result                                          | `Result<Preferences, String>`       |
+| `reset_preferences`       | none                                                    | Resets the five persisted fields, disables launch at login, and returns `{ preferences, warning }`; a warning reports launch-at-login cleanup/readback trouble after the persisted reset                                       | `Result<ResetPreferencesResult, String>` |
 | `set_launch_at_login`     | `enabled`                                               | Enables/disables login autostart and returns the actual state                                                                                               | `Result<bool, String>`              |
 
 The six Colima operation commands are `async`, hand blocking process work to
@@ -377,11 +385,13 @@ disables the macOS login item with `MacosLauncher::LaunchAgent` and returns the
 state the plugin reports afterwards.
 
 `reset_preferences()` resets the five persisted fields to their defaults and
-disables launch at login. If disabling fails after the persisted reset
-succeeded, the returned error says so. Unknown settings-file fields are
-preserved. The UI separately returns the selected profile to `default` or the
-first profile when reset succeeds and no operation is busy; that selection is
-not part of this command.
+disables launch at login. If disabling fails (or its state cannot be read)
+after the persisted reset succeeded, it returns the reset snapshot with a
+`warning` string and the best-known launch-at-login state instead of an error;
+a hard error means the persisted reset failed. Unknown settings-file fields
+are preserved. The UI separately returns the selected profile to `default` or
+the first profile when the persisted reset succeeded (even with a warning) and
+no operation is busy; that selection is not part of this command.
 
 `AppSettings` is stored at `<app_config_dir>/settings.json` with these fields
 and defaults: `open_window_at_launch: false`, `auto_refresh: true`,
@@ -622,9 +632,11 @@ The Kubernetes panel's live tile and the Stop/Restart warnings use
 `ColimaStatus.kubernetes`; the panel's next-start state comes from the
 per-profile preference and `KubernetesInfo.enabled`, not from the live flag.
 
-`Preferences` is the serialized shape returned by `get_preferences`,
-`update_preferences`, and `reset_preferences`, and is mirrored by the
-TypeScript interface in `src/lib/colima.ts`:
+`Preferences` is the serialized shape returned by `get_preferences` and
+`update_preferences`, and is mirrored by the TypeScript interface in
+`src/lib/colima.ts`. `reset_preferences` returns `ResetPreferencesResult`:
+`{ preferences: Preferences, warning: string | null }`, where `warning`
+reports launch-at-login cleanup/readback trouble after a persisted reset.
 
 | Field                      | Rust type | TypeScript type | Meaning                                                                                      |
 | -------------------------- | --------- | --------------- | -------------------------------------------------------------------------------------------- |
@@ -640,7 +652,8 @@ TypeScript interface in `src/lib/colima.ts`:
 five persisted fields; `launch_at_login` is not part of the patch and is
 changed only by `set_launch_at_login`, which returns the resulting boolean.
 `reset_preferences` restores the five persisted defaults, disables launch at
-login, and preserves unknown fields. On disk,
+login, and preserves unknown fields; a partial reset is a successful snapshot
+with a warning, not an error. On disk,
 `<app_config_dir>/settings.json` holds the five persisted fields plus preserved
 unknown fields; `launch_at_login` is owned by the autostart plugin. The old
 `MacosSettings` shape and its `get_macos_settings`/`set_open_window_at_launch`

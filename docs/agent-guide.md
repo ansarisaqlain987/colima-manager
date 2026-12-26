@@ -163,11 +163,14 @@ code if it differs, then fix the docs in the same change.
   survive update and reset. `launch_at_login` is OS-managed autostart (macOS
   `LaunchAgent`), not a `settings.json` entry or `PreferencesPatch` field, and
   is changed only through `set_launch_at_login`. `reset_preferences` restores the
-  five persisted defaults and disables launch at login; its error must say when
-  the persisted reset succeeded but disabling failed. Keep the frontend
-  defaults and `preferencesWithDefaults`/`refreshIntervalMilliseconds`
-  fallbacks in sync. The dialog's **Default profile** select is the shared
-  selected-profile state, not a separate stored setting.
+  five persisted defaults and disables launch at login; when the persisted
+  reset succeeded but launch-at-login cleanup failed, it returns the reset
+  snapshot with a `warning` (not an error) so the UI applies it and still
+  resets the selected profile. A hard error means the persisted reset failed.
+  Keep the frontend defaults and
+  `preferencesWithDefaults`/`refreshIntervalMilliseconds` fallbacks in sync.
+  The dialog's **Default profile** select is the shared selected-profile state,
+  not a separate stored setting.
 - **Register single-instance first and reuse the window.** Its callback and the
   macOS `RunEvent::Reopen` handler must call `show_main_window`, showing and
   focusing the existing window instead of opening a second one.
@@ -201,7 +204,8 @@ code if it differs, then fix the docs in the same change.
   `SelectedProfile`; window, tray status, and tray start/stop must use it. The
   Preferences **Default profile** select calls `selectProfile`, and a successful
   reset selects `default` (else the first profile) through that same state when
-  possible.
+  possible, even when the reset carries a warning. The select reports its own
+  saving state and inline error like the other preferences controls.
 - **Kubernetes state has two sources.** Live state is
   `ColimaStatus.kubernetes` from `colima status --json`; saved next-start state
   is `kubernetes.enabled` from `get_kubernetes_info` (and the config-enriched
@@ -373,9 +377,10 @@ code if it differs, then fix the docs in the same change.
    into `useColima`; `confirm_before_stop` controls whether Stop opens its
    dialog or directly performs a graceful stop with `force: false`. The
    **Default profile** select uses `selectProfile`; reset also selects
-   `default`/first after success when possible. The old `MacosSettings` type,
-   `MacosSettingsPanel`, and `get_macos_settings`/`set_open_window_at_launch`
-   commands stay removed.
+   `default`/first after the persisted reset when possible, even when its
+   `warning` reports launch-at-login cleanup trouble. The old `MacosSettings`
+   type, `MacosSettingsPanel`, and
+   `get_macos_settings`/`set_open_window_at_launch` commands stay removed.
 2. Notifications: update `should_notify_for_window_state` (now taking
    `notifications_enabled`), `operation_notification`, and the call from
    `run_guarded_operation`; read `notifications_enabled` from `SettingsStore`
