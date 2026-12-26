@@ -7,6 +7,11 @@ export interface ColimaStatus {
   kubernetes: boolean | null;
 }
 
+export interface MacosSettings {
+  launch_at_login: boolean;
+  open_window_at_launch: boolean;
+}
+
 export interface ColimaProfile {
   name: string;
   status: string;

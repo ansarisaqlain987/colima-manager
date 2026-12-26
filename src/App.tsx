@@ -4,6 +4,7 @@ import { ActivityPanel } from './components/ActivityPanel';
 import { HealthPanel } from './components/HealthPanel';
 import { LifecycleActions } from './components/LifecycleActions';
 import { LifecycleDialog, type LifecycleAction, type LifecycleChoice } from './components/LifecycleDialog';
+import { MacosSettingsPanel } from './components/MacosSettingsPanel';
 import { ProfileSwitcher } from './components/ProfileSwitcher';
 import { StartOptionsFields } from './components/StartOptionsFields';
 import {
@@ -587,6 +588,8 @@ function App() {
           onInstall={() => void openInstallGuide()}
           onUpdate={() => void openUpdateGuide()}
         />
+
+        <MacosSettingsPanel />
 
         <footer className="footer">
           {lastChecked && (

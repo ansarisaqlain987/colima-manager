@@ -2,7 +2,8 @@
 
 Tauri 2 + React 19 + TypeScript 5.8 + Vite 7 desktop app for managing a local
 [Colima](https://github.com/colima-dev/colima) VM. It is a **macOS menu-bar
-accessory app**: it starts hidden after the first launch and has no Dock icon.
+accessory app**: it has no Dock icon, always shows its window on first launch,
+and otherwise follows the **Open window at launch** preference (default off).
 
 ## Read first
 
@@ -14,7 +15,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `5a49c3a`
+Read the relevant source before editing. The docs describe `main` @ `865598d`
 (2026-12-26). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -25,19 +26,43 @@ use it as source material for tracked documentation.
 ## How the app works
 
 - React UI in `src/App.tsx` and `src/components/` uses the `useColima` hook for
-  state and invokes the profile, diagnostics, operation, and guide commands:
+  state and invokes the profile, diagnostics, operation, guide, and macOS
+  settings commands:
   `get_colima_status`, `list_colima_profiles`, `set_selected_profile`,
   `cancel_colima_operation`, `get_diagnostics`, `colima_start`, `colima_stop`,
   `colima_restart`, `colima_update`, `colima_prune`, `colima_delete`,
-  `open_install_guide`, and `open_update_guide`.
+  `open_install_guide`, `open_update_guide`, `get_macos_settings`,
+  `set_launch_at_login`, and `set_open_window_at_launch`.
 - Rust in `src-tauri/src/lib.rs` builds the tray, runs the installed `colima`
   CLI via the shared operation runner, and streams output to the UI. Pure
-  parsing/argument helpers live in `src-tauri/src/cli.rs`; `main.rs` only fixes
-  `PATH` and starts the library.
-- The tray is built in Rust and can start/stop Colima without opening the
-  window. Closing the window hides it; the tray menu's **Open App** item shows
-  it again. First launch shows the window once. Normal quit paths (tray
-  **Quit**, Cmd+Q, OS termination) exit.
+  parsing/argument helpers live in `src-tauri/src/cli.rs`, startup settings in
+  `src-tauri/src/settings.rs`, and notification gating/copy in
+  `src-tauri/src/notifications.rs`; `main.rs` only fixes `PATH` and starts the
+  library.
+- The tray is built in Rust from the dedicated `icons/tray-template.png`
+  template icon, shows `Colima Manager — <profile>: Running|Stopped|Unavailable`
+  in its tooltip (`Checking…` initially), and can start/stop Colima without
+  opening the window. Its menu is **Open App**, **Refresh**, **Status**,
+  **Start/Stop Colima**, and **Quit**; **Refresh** refreshes tray status and
+  emits `colima-status-changed`. Closing the window hides it. First launch
+  always shows the window; later launches show it only when **Open window at
+  launch** is enabled (default off). A second launch or macOS reopen shows and
+  focuses the existing window; the single-instance plugin is registered first.
+  Normal quit paths (tray **Quit**, Cmd+Q, OS termination) exit.
+- **Launch at login** uses the autostart plugin's macOS `LaunchAgent`.
+  **Open window at launch** is persisted in `<app_config_dir>/settings.json` as
+  `{ "open_window_at_launch": bool }` (default false; unknown fields preserved).
+  The main window is configured `visible:false` to avoid a flash.
+  `MacosSettingsPanel` stays visible even when Colima is missing/unavailable;
+  its labelled switches save through the macOS settings commands, disable while
+  saving, apply the actual returned value, and show load/retry and inline save
+  errors.
+- When a guarded operation that runs finishes, Rust posts a notification only
+  if the main window is hidden or minimized, for both success and failure
+  (`Colima <action> finished` / `failed`; the body names the profile, never raw
+  stderr). Visible-window operations do not notify, and notification show
+  errors are ignored. There is no notification toggle or permission command;
+  macOS System Settings manages notification permission.
 - The selected profile is shared by the window and tray and persisted in the
   app config directory. The UI shows profile cards from `colima list --json`,
   a new-profile flow, prefilled start options with presets, a command preview,
@@ -66,7 +91,7 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
 
 - `src/main.tsx` — React entry; `src/App.tsx` — UI; `src/App.css` — styling.
 - `src/components/` — `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`,
-  `ActivityPanel`, `LifecycleActions`, `LifecycleDialog`.
+  `ActivityPanel`, `LifecycleActions`, `LifecycleDialog`, `MacosSettingsPanel`.
 - `src/hooks/useColima.ts` — status/action state, invokes, events, polling;
   `src/lib/colima.ts` — shared types and pure start/diagnostics helpers.
 - `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
@@ -74,7 +99,10 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   fixtures.
 - `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
   tray, and window events; `src-tauri/src/cli.rs` — pure CLI parsers,
-  validators, option DTOs, and argument builders.
+  validators, option DTOs, and argument builders; `src-tauri/src/settings.rs` —
+  startup settings store; `src-tauri/src/notifications.rs` — hidden-window
+  notification decisions and copy.
+- `src-tauri/icons/tray-template.png` — dedicated menu-bar template icon.
 - `src-tauri/src/main.rs` — bootstrap only; keep it small.
 - `src-tauri/tauri.conf.json` — window, CSP, build hooks, bundle settings.
 - `src-tauri/capabilities/default.json` — permissions for the `main` window.
@@ -101,6 +129,13 @@ Rules for new code:
   same activity log, cancellation, and timeout.
 - Keep pure `colima` parsing and argument logic in `src-tauri/src/cli.rs`;
   keep Tauri command registration and orchestration in `lib.rs`.
+- Persist user settings through `SettingsStore` in `src-tauri/src/settings.rs`
+  (not `tauri.conf.json`); keep its JSON fields snake_case and preserve unknown
+  keys when saving.
+- Keep the single-instance plugin registered before any other plugin. Call the
+  single-instance, autostart, and notification plugin APIs only from Rust; do
+  not add JS plugin packages or Tauri capability permissions for them.
+  Notification permission is managed in macOS System Settings, not by the app.
 - Use the shared `SelectedProfile` state for window and tray actions; never
   assume the default profile on a new command path. Profile-list parsing
   accepts both NDJSON and a JSON array.
@@ -111,8 +146,10 @@ Rules for new code:
   types and pure helpers in `src/lib/colima.ts`, and backend modules under
   `src-tauri/src/`. Update `docs/project-structure.md` if you add structure.
 - New config belongs in the existing place: app settings in
-  `src-tauri/tauri.conf.json`, permissions in `capabilities/`, macOS metadata in
-  `Info.plist`, Vite settings in `vite.config.ts`.
+  `src-tauri/tauri.conf.json`, user runtime settings in
+  `<app_config_dir>/settings.json` via `SettingsStore`, permissions in
+  `capabilities/`, macOS metadata in `Info.plist`, Vite settings in
+  `vite.config.ts`.
 
 ## Commands
 
@@ -150,7 +187,10 @@ The full command reference and post-change matrix are in
   ```
 
 - **Runtime behaviour:** verify in `pnpm tauri dev`. First launch shows the
-  window; later launches start hidden—use the tray menu's **Open App** item.
+  window; later launches start hidden unless **Open window at launch** is
+  enabled—use the tray menu's **Open App** item. Autostart, single-instance
+  handoff/reopen, and notification delivery need a built `.app` and cannot be
+  fully verified by unit tests.
 - **Shared verification pipeline:** `pnpm verify` — the same step the Dockerfile
   and pre-commit hook run (frontend lint/test/build, Rust checks, Tauri build).
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
@@ -182,9 +222,15 @@ The full command reference and post-change matrix are in
 - TypeScript is strict with `noUnusedLocals` and `noUnusedParameters`; remove
   unused values rather than disabling checks.
 - Tauri capabilities are intentionally minimal (`core:default`). Add
-  permissions only when a feature genuinely requires them.
-- First launch shows the main window; subsequent launches start hidden in the
-  tray. Window close hides it; closing should not become an exit.
+  permissions only when a feature genuinely requires them. Single-instance,
+  autostart, and notification plugins are Rust-owned: there are no JS plugin
+  packages or plugin capability permissions, and notification permission is
+  managed in macOS System Settings.
+- First launch always shows the main window. Subsequent launches show it only
+  when `open_window_at_launch` is true (default false). Window close hides it;
+  closing should not become an exit. Keep the main window `visible:false` and
+  keep the single-instance plugin registered first; a second launch or macOS
+  reopen should show and focus the existing window.
 
 ## Guardrails
 
