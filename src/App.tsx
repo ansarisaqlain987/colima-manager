@@ -610,6 +610,8 @@ function App() {
           running={status?.active === true}
           kubernetesEnabled={kubernetesEnabled}
           busy={busy}
+          cancelling={cancelling}
+          onCancel={() => void cancelOperation()}
           onClose={closeLifecycleDialog}
           onConfirm={confirmLifecycleAction}
         />

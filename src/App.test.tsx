@@ -643,11 +643,13 @@ describe('safe lifecycle actions', () => {
     render(<App />);
     await waitForStatus('Stopped');
 
+    expect(screen.getByText(/Clear the shared Colima cache used by all profiles/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Prune caches' }));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByRole('heading', { name: /Prune caches for "default"/ })).toBeInTheDocument();
-    expect(within(dialog).getByText(/removes cached downloads and assets/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('heading', { name: 'Prune the shared Colima cache?' })).toBeInTheDocument();
+    expect(within(dialog).getByText(/shared Colima cache used by all profiles/)).toBeInTheDocument();
     expect(within(dialog).getByText(/downloaded again later/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/assets/)).not.toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm prune' }));
 
@@ -794,6 +796,7 @@ describe('safe lifecycle actions', () => {
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm restart' }));
 
+    expect(screen.getByRole('dialog')).toBe(dialog);
     expect(within(dialog).getByRole('button', { name: 'Confirm restart' })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Restart' })).toBeDisabled();
@@ -801,18 +804,50 @@ describe('safe lifecycle actions', () => {
     expect(screen.getByRole('button', { name: 'Prune caches' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete profile' })).toBeDisabled();
     expect(screen.getByText(/Activity — Restarting VM/)).toBeInTheDocument();
-    expect(screen.getByText(/Cancelling a restart/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Cancelling a restart/)).toBeInTheDocument();
 
     await waitFor(() => expect(listeners.has('colima-operation-output')).toBe(true));
     emit('colima-operation-output', { action: 'restart', stream: 'stdout', line: 'Restarting the VM' });
     expect(await screen.findByText('Restarting the VM')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel operation' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel operation' }));
     await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('cancel_colima_operation'));
-    expect(screen.getByRole('button', { name: 'Cancelling...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancelling...' })).toBeDisabled();
+    expect(within(dialog).getByText(/Cancellation requested/)).toBeInTheDocument();
 
     await act(async () => {
       restart.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('offers a dialog-scoped Cancel operation control while a lifecycle operation runs', async () => {
+    handlers.list_colima_profiles = () => ({ profiles: [RUNNING_PROFILE], selected_profile: 'default' });
+    handlers.get_colima_status = () => RUNNING;
+    const update = deferred<void>();
+    handlers.colima_update = () => update.promise;
+    render(<App />);
+    await waitForStatus('Running');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update runtime' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm update' }));
+
+    // The dialog stays open for the whole operation, so cancellation must be
+    // reachable from the dialog itself instead of the covered Activity panel.
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    const cancelOperation = within(dialog).getByRole('button', { name: 'Cancel operation' });
+    expect(cancelOperation).toBeEnabled();
+    expect(cancelOperation).toHaveFocus();
+
+    fireEvent.click(cancelOperation);
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('cancel_colima_operation'));
+    expect(within(dialog).getByRole('button', { name: 'Cancelling...' })).toBeDisabled();
+    expect(screen.getByRole('dialog')).toBe(dialog);
+
+    await act(async () => {
+      update.resolve();
       await Promise.resolve();
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

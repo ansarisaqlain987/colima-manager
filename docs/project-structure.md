@@ -172,7 +172,9 @@ document in the same change.
   `open_install_guide`, and `open_update_guide`.
 - Lifecycle controls live in `LifecycleActions`/`LifecycleDialog`. They call the
   existing `runAction` path and operation state; do not add a parallel busy flag
-  or bypass the confirmation dialogs.
+  or bypass the confirmation dialogs. While busy, `LifecycleDialog` exposes
+  Cancel operation through the same `cancelOperation` hook state as
+  `ActivityPanel`.
 - Keep visual styles in `App.css` unless a new component brings its own CSS
   module; do not add global CSS that shadows existing classes.
 - Preserve the `prefers-color-scheme: dark` rules for new UI.

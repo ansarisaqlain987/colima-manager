@@ -1361,7 +1361,7 @@ mod tests {
         );
         assert_eq!(
             build_lifecycle_flags(ColimaLifecycleAction::Delete, "dev"),
-            vec!["--profile", "dev", "delete", "--force"]
+            vec!["--profile", "dev", "delete", "--force", "--data"]
         );
     }
 

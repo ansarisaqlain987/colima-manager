@@ -72,7 +72,9 @@ export function LifecycleActions({ profile, running, statusKnown, busy, onAction
 
         <div className="lifecycle-action">
           <h3>Prune caches</h3>
-          <p>Remove cached downloads and assets that may need to be downloaded again later.</p>
+          <p>
+            Clear the shared Colima cache used by all profiles. Cached downloads may need to be downloaded again later.
+          </p>
           {!statusKnown && (
             <p id={`${id}-prune-hint`} className="lifecycle-action-hint">
               {STATUS_UNAVAILABLE_HINT}

@@ -152,7 +152,7 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 
 At this snapshot:
 
-- The suites contain 29 Rust tests and 52 Vitest tests (38 in
+- The suites contain 29 Rust tests and 53 Vitest tests (39 in
   `src/App.test.tsx`, 14 in `src/lib/colima.test.ts`).
 - Rust unit tests in `src-tauri/src/lib.rs` cover status JSON parsing and
   formatting (including the optional `kubernetes` flag), profile-list parsing,
@@ -166,7 +166,8 @@ At this snapshot:
   auto-refresh/stale states, tray errors, onboarding, start options/presets,
   diagnostics, cancellation, live regions, the activity log, lifecycle
   confirmation dialogs, availability rules, Kubernetes/force-stop warnings,
-  typed delete confirmation, and busy-disabled controls;
+  typed delete confirmation, busy-disabled action controls, and dialog-scoped
+  Cancel operation;
   `src/lib/colima.test.ts` covers helpers, lifecycle argument contracts,
   cancellation warnings, and the type-key contract.
   `vitest.config.ts` uses jsdom and `src/test/setup.ts` registers the DOM
@@ -208,11 +209,15 @@ When changing runtime behaviour, verify in `pnpm tauri dev`:
    only when checked.
 8. Restart and Update are enabled only while the selected profile is running;
    Prune is available whether it is running or stopped; Delete is disabled
-   while running. Every action button and dialog control is disabled while an
-   operation is in flight.
-9. Restart, Update runtime, and Prune caches confirm for the selected profile
-   and invoke `colima_restart`, `colima_update`, or `colima_prune`. Delete
-   explains that all profile containers, data, and settings are permanently
+   while running. Every action button is disabled while an operation is in
+   flight. The dialog stays open during the operation and exposes a **Cancel
+   operation** control (disabled with a **Cancelling...** label after the
+   request) that uses the same cancellation path as the Activity panel.
+9. Restart and Update runtime confirm for the selected profile and invoke
+   `colima_restart` or `colima_update`. Prune caches explains that it clears
+   the shared Colima cache used by all profiles (not only the selected one)
+   and invokes `colima_prune`; it does not prune Lima assets. Delete explains
+   that all profile containers, runtime data, and settings are permanently
    removed, enables only after the exact profile name is typed, and invokes
    `colima_delete` with `confirm_name`; a mismatch is rejected by the backend.
    Dialogs close after the action result.
@@ -229,10 +234,10 @@ When changing runtime behaviour, verify in `pnpm tauri dev`:
     overflow, and reduced-motion preferences disable the animations.
 
 `colima start`, `colima stop`, `restart`, `update`, `prune`, and `delete`
-change local VM state (delete removes the profile's containers, data, and
-settings) and can take minutes. Do not run them as part of an automated or
-casual test unless that action is intended; prefer a disposable profile or ask
-the user.
+change local VM state (delete removes the profile's containers, runtime data,
+and settings; prune clears the shared cache used by all profiles) and can take
+minutes. Do not run them as part of an automated or casual test unless that
+action is intended; prefer a disposable profile or ask the user.
 
 ## Release and build output
 

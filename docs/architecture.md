@@ -97,7 +97,7 @@ the entry point.
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `statusState`                                             | `loading`; `ready` with `ColimaStatus`, `stale`, and `error`; or `unavailable` with a message. A failed refresh keeps the last ready value but marks it stale.                           |
 | `profiles` / `selectedProfile`                            | The `colima list --json` summaries and the profile selected in the persisted backend state.                                                                                              |
-| `operation: Operation \| null`                            | The window action/refresh sequence currently in flight: `start`, `stop`, `restart`, `update`, `prune`, or `delete`. Lifecycle, dialog, and refresh controls are disabled while non-null. |
+| `operation: Operation \| null`                            | The window action/refresh sequence currently in flight: `start`, `stop`, `restart`, `update`, `prune`, or `delete`. Lifecycle, dialog, and refresh controls are disabled while non-null; the dialog's and Activity panel's Cancel operation controls remain available. |
 | `refreshing`                                              | True while a list+status refresh is in flight; drives the subtle "Updating..." footer text.                                                                                              |
 | `actionError: string \| null`                             | Persistent error from the latest action or tray event. It is cleared by Dismiss or the next action, never by a status refresh.                                                           |
 | `lastChecked: Date \| null`                               | Time of the most recent completed status request.                                                                                                                                        |
@@ -163,17 +163,25 @@ started/finished events (refresh when no local action is in flight).
   Restart and Update are disabled unless the selected profile is running, Prune
   is available regardless of running state once status is known, and Delete is
   disabled while running; hints explain the unavailable state, including an
-  unknown status. Every action is disabled while another operation runs.
+  unknown status. Prune clears the shared Colima cache used by all profiles
+  (not just the selected one) and does not prune Lima assets. Every action is
+  disabled while another operation runs.
 - Stop, Restart, Update, Prune, and Delete each open an accessible modal dialog
   (`role="dialog"`, `aria-modal`, labelled title/description, focus trap,
-  Escape close, focus restoration, busy-disabled controls). Stop and Restart
-  explain that running containers and Kubernetes workloads are interrupted and
-  show a Kubernetes warning when either status or the profile list reports
-  Kubernetes enabled. Stop also offers a **Force stop** checkbox with a warning
-  that graceful shutdown is skipped and containers or filesystems may be left
-  inconsistent. Delete explains that all containers, data, and settings are
-  permanently removed and requires typing the exact profile name. Dialogs close
-  after the action result, leaving failures in the existing alert.
+  Escape close when idle, focus restoration, busy-disabled action controls).
+  While an operation runs the dialog stays open, focuses its **Cancel
+  operation** control, repeats the action's cancellation warning, and shows a
+  disabled **Cancelling...** state after the request; that control uses the same
+  `cancelOperation` hook state as the Activity panel. Stop and Restart explain
+  that running containers and Kubernetes workloads are interrupted and show a
+  Kubernetes warning when either status or the profile list reports Kubernetes
+  enabled. Stop also offers a **Force stop** checkbox with a warning that
+  graceful shutdown is skipped and containers or filesystems may be left
+  inconsistent. Prune explains that it clears the shared Colima cache used by
+  all profiles. Delete explains that all containers, runtime data, and settings
+  for this profile are permanently removed and requires typing the exact
+  profile name. Dialogs close after the action result, leaving failures in the
+  existing alert.
 - A single refresh icon sits in the card header and is disabled while an
   operation runs. The footer shows the last-checked time and "Updating..."
   while refreshing; a stale status gets a **Stale** badge and error detail.
@@ -211,7 +219,7 @@ data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs).
 | `colima_restart`          | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> restart`                                                                                                                    | `Result<(), String>`                |
 | `colima_update`           | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> update`                                                                                                                     | `Result<(), String>`                |
 | `colima_prune`            | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> prune --force`                                                                                                              | `Result<(), String>`                |
-| `colima_delete`           | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force` | `Result<(), String>`                |
+| `colima_delete`           | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force --data` | `Result<(), String>`                |
 | `open_install_guide`      | none                                                    | macOS `open` on the Colima install URL                                                                                                               | `Result<(), String>`                |
 | `open_update_guide`       | none                                                    | macOS `open` on the Colima update guide                                                                                                              | `Result<(), String>`                |
 
@@ -284,7 +292,10 @@ arch one of `aarch64` or `x86_64`, runtime one of `docker`, `containerd`, or
 `colima_restart`, `colima_update`, and `colima_prune` accept an optional
 `ColimaLifecycleArgs` (`profile`). `colima_delete` accepts `ColimaDeleteArgs`
 (`profile`, `confirm_name`). `build_lifecycle_flags` passes `--force` for prune
-and delete and omits it for restart and update.
+and delete, adds `--data` for delete so container runtime data is removed with
+the profile, and omits both flags for restart and update. Prune clears the
+shared Colima cache used by all profiles; it does not pass `--all`, so Lima
+assets are left untouched.
 
 Delete first requires `confirm_name` (trimmed) to exactly match the resolved
 profile name; a mismatch returns an error before the runner starts. Under the
@@ -446,9 +457,10 @@ changing it:
   create-profile prompt.
 - `LifecycleActions` gates action availability and `LifecycleDialog` supplies
   the accessible confirmation UI: Kubernetes and force-stop warnings, typed
-  delete confirmation, focus trap/restoration, Escape to close, and
-  busy-disabled controls. Dialogs close after the action result so failures
-  surface in the existing alert.
+  delete confirmation, focus trap/restoration, Escape to close when idle,
+  busy-disabled action controls, and a dialog-scoped Cancel operation control
+  while busy (disabled/cancelling after the request). Dialogs close after the
+  action result so failures surface in the existing alert.
 - Shared `OperationState` guards reject overlapping operations, the hook's
   `actionInFlight` ref prevents a second UI action, and stale status requests
   are ignored by a request counter.

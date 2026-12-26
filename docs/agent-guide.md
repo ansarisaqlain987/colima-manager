@@ -40,8 +40,12 @@ code if it differs, then fix the docs in the same change.
   accessible confirmation dialogs. Restart/Update require a running profile,
   Prune works whether the profile is running or stopped, and Delete requires a
   stopped profile and typing the exact profile name. Delete's confirmation name
-  and stopped state are re-validated in Rust. All operation paths share the
-  operation lock and Activity log.
+  and stopped state are re-validated in Rust. Prune clears the shared Colima
+  cache used by all profiles and does not prune Lima assets; Delete runs with
+  `--force --data`, which removes container runtime data too. While an
+  operation runs the dialog stays open with a Cancel operation control wired
+  to the same `cancelOperation` state as the Activity panel. All operation
+  paths share the operation lock and Activity log.
 - The app is a macOS menu-bar accessory app: first launch shows the window;
   later launches start hidden and use the tray menu. Window close hides.
 - Both frontend and backend rely on a shared shape:
@@ -121,7 +125,9 @@ code if it differs, then fix the docs in the same change.
 3. Add the button and availability hint in `LifecycleActions.tsx` and the
    confirmation copy/blocked-state rules in `LifecycleDialog.tsx`. Keep
    invalid states disabled, require explicit confirmation (typed profile name
-   for Delete), and disable dialog controls while an operation is in flight.
+   for Delete), and keep the dialog open while an operation is in flight with
+   its action controls disabled and its Cancel operation control wired to the
+   shared `cancelOperation` state.
 4. Use the existing activity log/cancel/timeout flow; add the action's phase
    and cancellation warning to `operationPhase`/`cancellationWarning`.
 5. Add Rust argument/validation tests and Vitest dialog/guard tests.
@@ -151,9 +157,10 @@ code if it differs, then fix the docs in the same change.
    live regions, focus-visible outlines, narrow-width rules, and reduced-motion
    handling.
 4. For confirmation dialogs, preserve `role="dialog"`/`aria-modal`, labelled
-   title and description, focus trap/restoration, Escape close, and
-   busy-disabled controls; close the dialog after the action result so failures
-   appear in the existing alert.
+   title and description, focus trap/restoration, Escape close while idle,
+   busy-disabled action controls, and a dialog-scoped Cancel operation control
+   while busy; close the dialog after the action result so failures appear in
+   the existing alert.
 5. Add or update Vitest coverage in `src/App.test.tsx` / `src/lib/colima.test.ts`,
    then run `pnpm lint:check`, `pnpm test`, and `pnpm build`.
 

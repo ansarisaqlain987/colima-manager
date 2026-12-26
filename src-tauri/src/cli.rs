@@ -358,6 +358,9 @@ pub(crate) fn build_lifecycle_flags(action: ColimaLifecycleAction, profile: &str
     if action.requires_force() {
         flags.push("--force".to_string());
     }
+    if action == ColimaLifecycleAction::Delete {
+        flags.push("--data".to_string());
+    }
     flags
 }
 

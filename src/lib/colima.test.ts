@@ -166,7 +166,7 @@ describe('operation and diagnostics helpers', () => {
     expect(cancellationWarning('stop')).toContain('uncertain state');
     expect(cancellationWarning('restart')).toContain('restart');
     expect(cancellationWarning('update')).toContain('partially updated');
-    expect(cancellationWarning('prune')).toContain('cached downloads');
+    expect(cancellationWarning('prune')).toContain('shared Colima cache');
     expect(cancellationWarning('delete')).toContain('partially deleted');
   });
 

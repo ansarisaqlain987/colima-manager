@@ -288,7 +288,7 @@ export function cancellationWarning(action: Operation): string {
     case 'update':
       return 'Cancelling an update may leave the runtime partially updated.';
     case 'prune':
-      return 'Cancelling a prune may leave some cached downloads or assets partially removed.';
+      return 'Cancelling a prune may leave the shared Colima cache partially removed.';
     case 'delete':
       return 'Cancelling a delete may leave the profile partially deleted and require manual cleanup.';
   }

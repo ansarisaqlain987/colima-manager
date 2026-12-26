@@ -50,8 +50,9 @@ belongs, and what to run after making a change.
   panel. A **Lifecycle actions** card offers confirmed restart, runtime update,
   cache prune, and profile delete operations; stopped/running requirements are
   enforced in the UI, Delete requires typing the profile name, and Stop and
-  Restart surface Kubernetes warnings. Stop also offers a warned force-stop
-  option.
+  Restart surface Kubernetes warnings. Prune clears the shared cache used by
+  all profiles, Delete removes container runtime data too, and Stop offers a
+  warned force-stop option.
 - Rust and Vitest tests, including a shared Rust↔TypeScript status fixture,
   run through `pnpm verify`. See [development.md](development.md#testing).
 

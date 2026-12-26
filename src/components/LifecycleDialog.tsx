@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import type { Operation } from '../lib/colima';
+import { cancellationWarning, type Operation } from '../lib/colima';
 
 export type LifecycleAction = Exclude<Operation, 'start'>;
 
@@ -14,6 +14,8 @@ interface LifecycleDialogProps {
   running: boolean;
   kubernetesEnabled: boolean;
   busy: boolean;
+  cancelling: boolean;
+  onCancel: () => void;
   onClose: () => void;
   onConfirm: (_choice: LifecycleChoice) => Promise<boolean>;
 }
@@ -49,9 +51,9 @@ function dialogCopy(action: LifecycleAction, profile: string): DialogCopy {
       };
     case 'prune':
       return {
-        title: `Prune caches for "${profile}"?`,
+        title: 'Prune the shared Colima cache?',
         description:
-          'Pruning removes cached downloads and assets for this profile. They may need to be downloaded again later.',
+          'Pruning clears the shared Colima cache used by all profiles. Cached downloads may need to be downloaded again later.',
         confirmLabel: 'Confirm prune',
       };
     case 'delete':
@@ -91,6 +93,8 @@ export function LifecycleDialog({
   running,
   kubernetesEnabled,
   busy,
+  cancelling,
+  onCancel,
   onClose,
   onConfirm,
 }: LifecycleDialogProps) {
@@ -100,8 +104,10 @@ export function LifecycleDialog({
   const headingId = useId();
   const descriptionId = useId();
   const forceWarningId = useId();
+  const cancelWarningId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const cancelOperationRef = useRef<HTMLButtonElement>(null);
 
   const copy = dialogCopy(action, profile);
   const warning = kubernetesWarning(action, kubernetesEnabled);
@@ -113,6 +119,10 @@ export function LifecycleDialog({
     cancelRef.current?.focus();
     return () => previouslyFocused?.focus();
   }, []);
+
+  useEffect(() => {
+    if (busy) cancelOperationRef.current?.focus();
+  }, [busy]);
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
@@ -204,6 +214,11 @@ export function LifecycleDialog({
               {blockedReason}
             </p>
           )}
+          {busy && (
+            <p id={cancelWarningId} className="lifecycle-dialog-warning">
+              {cancelling ? `Cancellation requested. ${cancellationWarning(action)}` : cancellationWarning(action)}
+            </p>
+          )}
         </div>
 
         {action === 'stop' && (
@@ -240,6 +255,19 @@ export function LifecycleDialog({
         )}
 
         <div className="lifecycle-dialog-actions">
+          {busy && (
+            <button
+              ref={cancelOperationRef}
+              type="button"
+              className="btn btn-outline"
+              onClick={onCancel}
+              disabled={cancelling}
+              aria-busy={cancelling}
+              aria-describedby={cancelWarningId}
+            >
+              {cancelling ? 'Cancelling...' : 'Cancel operation'}
+            </button>
+          )}
           <button
             ref={cancelRef}
             type="button"

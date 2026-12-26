@@ -47,8 +47,11 @@ use it as source material for tracked documentation.
   running containers and Kubernetes and offers a warned force-stop checkbox;
   Restart and Update are available only while running, Prune whenever status is
   known, and Delete only while stopped after typing the exact profile name.
-  Delete is re-validated in Rust before it runs. Dialogs are accessible and
-  remain busy-disabled until the action result returns.
+  Delete is re-validated in Rust before it runs. Prune clears the shared
+  Colima cache used by all profiles (no Lima assets); Delete runs with `--data`
+  to remove container runtime data. Dialogs are accessible; while an operation
+  is in flight the dialog stays open and exposes a Cancel operation control
+  (disabled/cancelling after the request) wired to the shared cancel state.
 - All operation paths share the `OperationState` guard and emit
   `colima-status-changed` / `colima-error` plus operation started/finished
   events to keep the tray and window in sync. They stream
