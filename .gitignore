@@ -30,6 +30,9 @@ audit/
 # Rust build artifacts
 target/
 
+# Local-only release staging created by scripts/release-macos.mjs
+.release-artifacts/
+
 # Environment files
 .env
 .env.*

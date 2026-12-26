@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import type { DownloadEvent } from '@tauri-apps/plugin-updater';
 import App from './App';
 import { STATUS_REFRESH_INTERVAL_MS } from './hooks/useColima';
 import {
@@ -19,8 +20,15 @@ const api = vi.hoisted(() => ({
   listen: vi.fn(),
 }));
 
+const updaterMock = vi.hoisted(() => ({
+  check: vi.fn<() => Promise<unknown>>(),
+  relaunch: vi.fn<() => Promise<void>>(),
+}));
+
 vi.mock('@tauri-apps/api/core', () => ({ invoke: api.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: api.listen }));
+vi.mock('@tauri-apps/plugin-updater', () => ({ check: updaterMock.check }));
+vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: updaterMock.relaunch }));
 
 type EventHandler = (_event: { payload: unknown }) => void;
 type Handler = (_args?: unknown) => unknown;
@@ -148,6 +156,7 @@ function defaultHandlers(): Record<string, Handler> {
     open_update_guide: () => undefined,
     open_kubernetes_guide: () => undefined,
     open_k3s_requirements: () => undefined,
+    open_repository: () => undefined,
     get_preferences: () => currentPreferences,
     update_preferences: (args) => {
       const { patch } = args as { patch: Partial<Preferences> };
@@ -166,6 +175,36 @@ function defaultHandlers(): Record<string, Handler> {
   };
 }
 
+type DownloadHandler = (_event: DownloadEvent) => void;
+
+interface UpdateMock {
+  currentVersion: string;
+  version: string;
+  date?: string;
+  body?: string;
+  downloadAndInstall: Mock<(_onEvent?: DownloadHandler) => Promise<void>>;
+  close: Mock<() => Promise<void>>;
+}
+
+function makeUpdate(overrides: Partial<UpdateMock> = {}): UpdateMock {
+  return {
+    currentVersion: '0.1.0',
+    version: '0.2.0',
+    date: '2026-12-20T00:00:00Z',
+    body: 'Faster startup\nBug fixes',
+    downloadAndInstall: vi.fn<(_onEvent?: DownloadHandler) => Promise<void>>(() => Promise.resolve()),
+    close: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    ...overrides,
+  };
+}
+
+function aboutRegion(): HTMLElement {
+  const heading = screen.getByRole('heading', { name: 'About & updates' });
+  const section = heading.closest('section');
+  if (!section) throw new Error('About & updates section not found');
+  return section;
+}
+
 function deferred<T>() {
   let resolve!: (_value: T) => void;
   let reject!: (_reason?: unknown) => void;
@@ -179,6 +218,10 @@ function deferred<T>() {
 beforeEach(() => {
   api.invoke.mockReset();
   api.listen.mockReset();
+  updaterMock.check.mockReset();
+  updaterMock.relaunch.mockReset();
+  updaterMock.check.mockResolvedValue(null);
+  updaterMock.relaunch.mockResolvedValue(undefined);
   listeners = new Map();
   handlers = defaultHandlers();
   api.listen.mockImplementation((name: string, handler: EventHandler) => {
@@ -2282,5 +2325,314 @@ describe('preferences behavior', () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(calls).toBe(baseline + 1);
+  });
+});
+
+describe('about and updates', () => {
+  it('does not check for updates on mount or on a timer', async () => {
+    vi.useFakeTimers();
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByRole('heading', { name: 'About & updates' })).toBeInTheDocument();
+    expect(updaterMock.check).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STATUS_REFRESH_INTERVAL_MS * 3);
+    });
+    expect(updaterMock.check).not.toHaveBeenCalled();
+  });
+
+  it('shows app and Colima versions and the About controls even when Colima is missing', async () => {
+    handlers.list_colima_profiles = () =>
+      Promise.reject(new Error('Colima executable not found in PATH. Install Colima or set COLIMA_PATH.'));
+    render(<App />);
+
+    expect(await screen.findByRole('heading', { name: 'Set up Colima' })).toBeInTheDocument();
+    const about = aboutRegion();
+    expect(within(about).getByText('App version')).toBeInTheDocument();
+    expect(await within(about).findByText('0.1.0')).toBeInTheDocument();
+    expect(await within(about).findByText('0.10.3')).toBeInTheDocument();
+    expect(within(about).getByRole('button', { name: 'View repository' })).toBeEnabled();
+    expect(within(about).getByRole('button', { name: 'Check for updates' })).toBeEnabled();
+    expect(updaterMock.check).not.toHaveBeenCalled();
+  });
+
+  it('keeps About visible when Colima is unavailable and shows version fallbacks', async () => {
+    handlers.get_colima_status = () => Promise.reject(new Error('permission denied'));
+    const pending = deferred<ColimaDiagnostics>();
+    handlers.get_diagnostics = () => pending.promise;
+
+    render(<App />);
+    await waitForStatus('Unavailable');
+
+    const about = aboutRegion();
+    expect(within(about).getAllByText('Checking…')).toHaveLength(2);
+
+    await act(async () => {
+      pending.reject(new Error('diagnostics unavailable'));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(within(about).getAllByText('Unavailable')).toHaveLength(2));
+    expect(within(about).getByRole('button', { name: 'Check for updates' })).toBeEnabled();
+  });
+
+  it('checks only on request, shows a clear busy state, and reports up to date', async () => {
+    const pending = deferred<null>();
+    updaterMock.check.mockReturnValue(pending.promise);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+    const checkButton = within(about).getByRole('button', { name: 'Check for updates' });
+    expect(updaterMock.check).not.toHaveBeenCalled();
+
+    fireEvent.click(checkButton);
+    const checkingButton = await within(about).findByRole('button', { name: 'Checking for updates…' });
+    expect(checkingButton).toBeDisabled();
+    expect(checkingButton).toHaveAttribute('aria-busy', 'true');
+    expect(updaterMock.check).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve(null);
+      await Promise.resolve();
+    });
+    expect(await within(about).findByRole('status')).toHaveTextContent(/up to date/i);
+    expect(within(about).getByRole('button', { name: 'Check for updates' })).toBeEnabled();
+  });
+
+  it('shows update details and installs only after confirmation, without relaunching automatically', async () => {
+    const update = makeUpdate();
+    updaterMock.check.mockResolvedValue(update);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    expect(await within(about).findByRole('heading', { name: /update available/i })).toHaveTextContent('0.2.0');
+    expect(within(about).getByText('Release notes')).toBeInTheDocument();
+    expect(within(about).getByText(/Faster startup/)).toBeInTheDocument();
+    expect(within(about).getByText(/Released/)).toBeInTheDocument();
+    expect(about.querySelector('time')).toHaveAttribute('dateTime', '2026-12-20T00:00:00Z');
+    expect(update.downloadAndInstall).not.toHaveBeenCalled();
+    expect(updaterMock.relaunch).not.toHaveBeenCalled();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Download and install update' }));
+
+    await waitFor(() => expect(update.downloadAndInstall).toHaveBeenCalledTimes(1));
+    expect(await within(about).findByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+    expect(updaterMock.relaunch).not.toHaveBeenCalled();
+    expect(within(about).queryByRole('button', { name: 'Download and install update' })).not.toBeInTheDocument();
+    await waitFor(() => expect(update.close).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Restart now' }));
+    await waitFor(() => expect(updaterMock.relaunch).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows download progress from Started, Progress, and Finished events', async () => {
+    const install = deferred<void>();
+    let onEvent: DownloadHandler | undefined;
+    const update = makeUpdate({
+      downloadAndInstall: vi.fn<(_handler?: DownloadHandler) => Promise<void>>((handler) => {
+        onEvent = handler;
+        return install.promise;
+      }),
+    });
+    updaterMock.check.mockResolvedValue(update);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    fireEvent.click(await within(about).findByRole('button', { name: 'Download and install update' }));
+    await waitFor(() => expect(onEvent).toBeTypeOf('function'));
+    const emit = onEvent;
+    if (!emit) throw new Error('download handler was not registered');
+
+    act(() => emit({ event: 'Started', data: { contentLength: 1000 } }));
+    expect(within(about).getByText('Downloading update… 0%')).toBeInTheDocument();
+    act(() => emit({ event: 'Progress', data: { chunkLength: 250 } }));
+    expect(within(about).getByText('Downloading update… 25%')).toBeInTheDocument();
+    act(() => emit({ event: 'Finished' }));
+    expect(within(about).getByText('Download complete. Installing update…')).toBeInTheDocument();
+
+    await act(async () => {
+      install.resolve(undefined);
+      await Promise.resolve();
+    });
+    expect(await within(about).findByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+    expect(updaterMock.relaunch).not.toHaveBeenCalled();
+  });
+
+  it('falls back to downloaded bytes when the content length is unavailable', async () => {
+    const install = deferred<void>();
+    let onEvent: DownloadHandler | undefined;
+    const update = makeUpdate({
+      downloadAndInstall: vi.fn<(_handler?: DownloadHandler) => Promise<void>>((handler) => {
+        onEvent = handler;
+        return install.promise;
+      }),
+    });
+    updaterMock.check.mockResolvedValue(update);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    fireEvent.click(await within(about).findByRole('button', { name: 'Download and install update' }));
+    await waitFor(() => expect(onEvent).toBeTypeOf('function'));
+    const emit = onEvent;
+    if (!emit) throw new Error('download handler was not registered');
+
+    act(() => emit({ event: 'Started', data: {} }));
+    expect(within(about).getByText('Starting update download…')).toBeInTheDocument();
+    act(() => emit({ event: 'Progress', data: { chunkLength: 512 } }));
+    expect(within(about).getByText('Downloading update… 512 B downloaded')).toBeInTheDocument();
+
+    await act(async () => {
+      install.resolve(undefined);
+      await Promise.resolve();
+    });
+    expect(await within(about).findByRole('button', { name: 'Restart now' })).toBeInTheDocument();
+  });
+
+  it('shows an inline alert when checking fails and lets the user retry', async () => {
+    updaterMock.check.mockRejectedValueOnce(new Error('network unreachable')).mockResolvedValueOnce(null);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    expect(await within(about).findByRole('alert')).toHaveTextContent(
+      'Could not check for updates: network unreachable',
+    );
+    const retry = within(about).getByRole('button', { name: 'Check for updates' });
+    expect(retry).toBeEnabled();
+
+    fireEvent.click(retry);
+    expect(await within(about).findByRole('status')).toHaveTextContent(/up to date/i);
+    expect(within(about).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the update available and shows an inline alert when installation fails', async () => {
+    const update = makeUpdate();
+    update.downloadAndInstall.mockRejectedValueOnce(new Error('signature verification failed'));
+    updaterMock.check.mockResolvedValue(update);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    fireEvent.click(await within(about).findByRole('button', { name: 'Download and install update' }));
+    expect(await within(about).findByRole('alert')).toHaveTextContent(
+      'Could not download and install the update: signature verification failed',
+    );
+    expect(within(about).getByRole('button', { name: 'Download and install update' })).toBeEnabled();
+    expect(update.close).not.toHaveBeenCalled();
+    expect(updaterMock.relaunch).not.toHaveBeenCalled();
+  });
+
+  it('shows an inline alert when relaunch fails and keeps Restart now available', async () => {
+    const update = makeUpdate();
+    updaterMock.check.mockResolvedValue(update);
+    updaterMock.relaunch.mockRejectedValueOnce(new Error('restart failed'));
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    fireEvent.click(await within(about).findByRole('button', { name: 'Download and install update' }));
+    fireEvent.click(await within(about).findByRole('button', { name: 'Restart now' }));
+
+    expect(await within(about).findByRole('alert')).toHaveTextContent(
+      'Could not restart Colima Manager: restart failed',
+    );
+    expect(within(about).getByRole('button', { name: 'Restart now' })).toBeEnabled();
+  });
+
+  it('disables install and restart while a Colima operation is busy and asks the user to wait', async () => {
+    const update = makeUpdate();
+    updaterMock.check.mockResolvedValue(update);
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    await within(about).findByRole('button', { name: 'Download and install update' });
+
+    let operation = deferred<void>();
+    handlers.colima_start = () => operation.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    expect(
+      await within(about).findByText('Wait for the current Colima operation to finish before installing the update.'),
+    ).toBeInTheDocument();
+    expect(within(about).getByRole('button', { name: 'Download and install update' })).toBeDisabled();
+    expect(within(about).getByRole('button', { name: 'Check for updates' })).toBeEnabled();
+    expect(update.downloadAndInstall).not.toHaveBeenCalled();
+
+    await act(async () => {
+      operation.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(within(about).getByRole('button', { name: 'Download and install update' })).toBeEnabled(),
+    );
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Download and install update' }));
+    await within(about).findByRole('button', { name: 'Restart now' });
+
+    operation = deferred<void>();
+    handlers.colima_start = () => operation.promise;
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+    expect(
+      await within(about).findByText(
+        'Wait for the current Colima operation to finish before restarting Colima Manager.',
+      ),
+    ).toBeInTheDocument();
+    expect(within(about).getByRole('button', { name: 'Restart now' })).toBeDisabled();
+    expect(updaterMock.relaunch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      operation.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(within(about).getByRole('button', { name: 'Restart now' })).toBeEnabled());
+  });
+
+  it('opens the repository through the backend command and reports failures', async () => {
+    render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'View repository' }));
+    await waitFor(() => expect(api.invoke).toHaveBeenCalledWith('open_repository'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    handlers.open_repository = () => Promise.reject(new Error('no browser available'));
+    fireEvent.click(within(about).getByRole('button', { name: 'View repository' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the repository: no browser available');
+  });
+
+  it('closes a previous update object when checking again and on unmount', async () => {
+    const first = makeUpdate({ version: '0.2.0' });
+    const second = makeUpdate({ version: '0.3.0' });
+    updaterMock.check.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const view = render(<App />);
+    await waitForStatus('Stopped');
+    const about = aboutRegion();
+
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    expect(await within(about).findByRole('heading', { name: /update available/i })).toHaveTextContent('0.2.0');
+    fireEvent.click(within(about).getByRole('button', { name: 'Check for updates' }));
+    expect(await within(about).findByRole('heading', { name: /update available/i })).toHaveTextContent('0.3.0');
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(second.close).not.toHaveBeenCalled();
+
+    view.unmount();
+    expect(second.close).toHaveBeenCalledTimes(1);
   });
 });

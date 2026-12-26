@@ -1,7 +1,7 @@
 {
   "name": "colima-manager",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A macOS menu-bar app for managing a local Colima VM",
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "build": "tsc && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:release": "node --test scripts/release-lib.node-test.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "dev:app": "pnpm tauri dev",
@@ -16,14 +17,17 @@
     "lint:fix": "eslint src/ --fix && prettier --write 'src/**/*.{ts,tsx}'",
     "lint:rust": "cd src-tauri && cargo clippy --manifest-path Cargo.toml",
     "verify:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings && cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features && cargo test --manifest-path src-tauri/Cargo.toml --all-targets --all-features",
-    "verify": "pnpm lint:check && pnpm test && pnpm build && pnpm verify:rust && pnpm tauri build --no-bundle",
+    "verify": "pnpm lint:check && pnpm test && pnpm test:release && pnpm build && pnpm verify:rust && pnpm tauri build --no-bundle",
     "lint-staged-run": "lint-staged",
     "prepack": "husky",
-    "build:macos": "pnpm tauri build --bundles dmg",
+    "build:macos": "pnpm tauri build --bundles app dmg",
+    "release:macos": "node scripts/release-macos.mjs",
     "build:app": "pnpm tauri build --no-bundle"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-process": "2.4.0",
+    "@tauri-apps/plugin-updater": "2.14.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

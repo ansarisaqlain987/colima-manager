@@ -8,7 +8,7 @@ belongs, and what to run after making a change.
 > rules take precedence. If this documentation and the code disagree, trust the
 > code and update the docs in the same change.
 
-**Documentation snapshot:** 2026-12-26, based on `main` @ `6cf1239`.
+**Documentation snapshot:** 2026-12-26, based on `main` @ `27c22ca`.
 
 ## Read in this order
 
@@ -33,17 +33,20 @@ belongs, and what to run after making a change.
   [Colima](https://github.com/abiosoft/colima) VM.
 - Built with **Tauri 2**: a React 19 + TypeScript 5.8 + Vite 7 frontend in
   `src/`, and a Rust backend in `src-tauri/`.
-- The frontend invokes profile, diagnostics, operation, Kubernetes, guide, and
-  preferences commands: `get_colima_status`, `get_kubernetes_info`,
+- The frontend invokes profile, diagnostics, operation, Kubernetes, guide,
+  repository, and preferences commands: `get_colima_status`, `get_kubernetes_info`,
   `list_colima_profiles`, `set_selected_profile`, `cancel_colima_operation`,
   `get_diagnostics`, `colima_start`, `colima_stop`, `colima_restart`,
   `colima_update`, `colima_prune`, `colima_delete`, `open_install_guide`,
   `open_update_guide`, `open_kubernetes_guide`, `open_k3s_requirements`,
-  `get_preferences`, `update_preferences`, `reset_preferences`, and
-  `set_launch_at_login`. The old `get_macos_settings` and
-  `set_open_window_at_launch` commands are gone. The backend runs the user's
-  `colima` CLI and returns typed status/profile, Kubernetes, or preferences
-  data, or error detail strings.
+  `open_repository`, `get_preferences`, `update_preferences`,
+  `reset_preferences`, and `set_launch_at_login`. The old
+  `get_macos_settings` and `set_open_window_at_launch` commands are gone. The
+  backend runs the user's `colima` CLI and returns typed status/profile,
+  Kubernetes, or preferences data, or error detail strings. The About &
+  updates card also calls the `@tauri-apps/plugin-updater` and
+  `@tauri-apps/plugin-process` JS APIs; there are twenty-one registered
+  commands.
 - It is an accessory app (`LSUIElement`): it has no Dock icon and lives in the
   menu bar. The first launch always shows its window; later launches show it
   only when **Open window at launch** is enabled (default off). The tray
@@ -64,6 +67,17 @@ belongs, and what to run after making a change.
   permission. The tray uses a dedicated template icon, shows
   `Colima Manager — <profile>: Running|Stopped|Unavailable` in its tooltip, and
   has a **Refresh** item.
+- The **About & updates** card (`AboutUpdates` + `useAppUpdater`) is shown with
+  the dashboard even while Colima is missing or unavailable. It shows app and
+  Colima versions, **View repository** (through `open_repository`), and
+  **Check for updates**. Checking is manual only (never on mount or a timer):
+  an available update shows version, release date, and notes;
+  **Download and install update** is a separate action with progress events;
+  after install a separate **Restart now** uses plugin-process `relaunch()`.
+  Check/install/restart errors are inline, and install/restart are disabled
+  while a Colima operation is busy. The updater uses the GitHub `latest.json`
+  endpoint, the embedded public key, and `requireSignedVersion: true`. Version
+  0.2.0 is the first updater-capable release; 0.1.0 needs a manual DMG install.
 - It manages multiple Colima profiles: a selected profile drives status,
   start/stop, lifecycle, and tray actions and survives restart. The UI includes
   a new-profile flow, prefilled start options and presets, live refresh with a
@@ -82,8 +96,20 @@ belongs, and what to run after making a change.
   context name, kubeconfig path, version, port, and warnings for missing
   kubeconfig or `kubectl`, with a `kubectl` PATH-existence check and Kubernetes
   start-failure guidance.
-- Rust and Vitest tests, including a shared Rust↔TypeScript status fixture,
-  run through `pnpm verify`. See [development.md](development.md#testing).
+- **Releases are manual, local macOS releases** from the `release` branch only.
+  `release` is an exact fast-forward mirror of `main` (same SHA); every change
+  lands on `main` first. `pnpm release:macos` requires the successful
+  `release-promotion-source` GitHub check and active release-branch ruleset,
+  agreeing versions plus a newer version and matching `CHANGELOG.md` notes,
+  signing/notarization credentials, and no existing release or draft at the
+  same commit SHA. It builds the signed `.app`, DMG, `.app.tar.gz`, `.sig`, and
+  `latest.json`, then creates a **draft** only. There is no CI release
+  workflow and no auto publish. At this snapshot the ruleset is not applied yet
+  (post-merge bootstrap pending) and Apple signing/notarization credentials are
+  not configured; no signed release build has been run.
+- Rust (61), Vitest (125), and Node release-guard (30) tests, including a shared
+  Rust↔TypeScript status fixture, run through `pnpm verify`. See
+  [development.md](development.md#testing).
 
 ## Quick start
 

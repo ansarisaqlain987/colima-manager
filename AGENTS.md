@@ -15,7 +15,7 @@ documentation:
 - [`docs/development.md`](docs/development.md) — setup, commands, and checks to run after a change
 - [`docs/agent-guide.md`](docs/agent-guide.md) — task recipes, invariants, guardrails, and done checklist
 
-Read the relevant source before editing. The docs describe `main` @ `6cf1239`
+Read the relevant source before editing. The docs describe `main` @ `27c22ca`
 (2026-12-26). If code and docs disagree, trust the code and fix the docs in the
 same change.
 
@@ -26,16 +26,21 @@ use it as source material for tracked documentation.
 ## How the app works
 
 - React UI in `src/App.tsx` and `src/components/` uses the `useColima` hook for
-  status/action state and `usePreferences` for preference state, and invokes the
-  profile, diagnostics, operation, Kubernetes, guide, and preferences commands:
+  status/action state, `usePreferences` for preference state, and
+  `useAppUpdater` for app-update state, and invokes the profile, diagnostics,
+  operation, Kubernetes, guide, repository, and preferences commands:
   `get_colima_status`, `get_kubernetes_info`, `list_colima_profiles`,
   `set_selected_profile`, `cancel_colima_operation`, `get_diagnostics`,
   `colima_start`, `colima_stop`, `colima_restart`, `colima_update`,
   `colima_prune`, `colima_delete`, `open_install_guide`, `open_update_guide`,
-  `open_kubernetes_guide`, `open_k3s_requirements`, `get_preferences`,
-  `update_preferences`, `reset_preferences`, and `set_launch_at_login`. The old
+  `open_kubernetes_guide`, `open_k3s_requirements`, `open_repository`,
+  `get_preferences`, `update_preferences`, `reset_preferences`, and
+  `set_launch_at_login`. The old
   `get_macos_settings`/`set_open_window_at_launch` commands and `MacosSettings`
-  type are gone; there are twenty registered commands.
+  type are gone; there are twenty-one registered commands. The About &
+  updates card also uses the `@tauri-apps/plugin-updater` and
+  `@tauri-apps/plugin-process` JS plugin APIs for manual checks, install, and
+  relaunch.
 - Rust in `src-tauri/src/lib.rs` builds the tray, runs the installed `colima`
   CLI via the shared operation runner, and streams output to the UI. Pure
   parsing/argument helpers live in `src-tauri/src/cli.rs`, preference storage
@@ -74,6 +79,38 @@ use it as source material for tracked documentation.
   state. Reset confirmation moves focus inside the dialog and restores it to
   **Reset to defaults** afterwards. The main window is configured `visible:false`
   to avoid a flash.
+- The **About & updates** card (`AboutUpdates` + `useAppUpdater`) is rendered
+  after health/diagnostics on the dashboard, including when Colima is missing
+  or unavailable. It shows app and Colima versions, **View repository**
+  (`open_repository`), and manual **Check for updates**. It never checks on
+  mount or a timer and never installs automatically: an available update shows
+  version/date/notes, a separate **Download and install update** action streams
+  progress, and after install a separate **Restart now** calls `relaunch()`
+  from plugin-process. Inline
+  errors cover check/install/restart; install and restart are disabled while a
+  Colima operation is busy. `plugins.updater` uses the GitHub `latest.json`
+  endpoint with the embedded public key and `requireSignedVersion: true`;
+  `bundle.createUpdaterArtifacts: true`; the app has `updater:default` and
+  `process:allow-restart`. The JS packages are `@tauri-apps/plugin-updater`
+  2.14.1 and `@tauri-apps/plugin-process` 2.4.0, with the Rust plugins
+  registered in `lib.rs`. The updater private key is local at
+  `~/.tauri/colima-manager.key` and never belongs in the repo/CI. **0.2.0 is the
+  first updater-capable release; 0.1.0 needs a manual DMG install.**
+- **Releases are manual and local-only.** `pnpm release:macos` runs
+  `scripts/release-macos.mjs` from a clean checkout on the `release` branch,
+  which must exactly mirror `main` (same SHA; land every change on `main`
+  first). There is no CI release build; `.github/workflows/release-promotion-guard.yml`
+  only creates the `release-promotion-source` check on pushes to `main`. The
+  script requires a successful check on HEAD and the active
+  `scripts/release-branch-ruleset.json` ruleset, a newer version with matching
+  `CHANGELOG.md` notes, signing/notarization credentials, and no existing
+  release or draft targeting the same commit SHA. It builds the `.app`, DMG,
+  `.app.tar.gz`, `.sig`, and `latest.json`, then creates a **draft** release
+  only; never publish automatically, force-push, overwrite, or delete a release.
+  At this snapshot the ruleset is not applied yet (`release` is unprotected):
+  after merge, wait for the successful guard check on `main`, fast-forward
+  `release`, apply the ruleset, and verify it. Apple signing/notarization
+  credentials are currently not configured and no signed build has been run.
 - When a guarded operation that runs finishes, Rust posts a notification only
   when `notifications_enabled` is true (default) and the main window is hidden
   or minimized, for both success and failure (`Colima <action> finished` /
@@ -132,14 +169,23 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
 - `src/main.tsx` — React entry; `src/App.tsx` — UI; `src/App.css` — styling.
 - `src/components/` — `ProfileSwitcher`, `StartOptionsFields`, `HealthPanel`,
   `ActivityPanel`, `KubernetesPanel`, `KubernetesFailureGuidance`,
-  `LifecycleActions`, `LifecycleDialog`, `PreferencesDialog`.
+  `LifecycleActions`, `LifecycleDialog`, `PreferencesDialog`, `AboutUpdates`.
 - `src/hooks/useColima.ts` — status/action state, invokes, events, polling;
   `src/hooks/usePreferences.ts` — preference loading/saving state, per-control
-  busy/errors, and the serialized update queue; `src/lib/colima.ts` — shared
-  types and pure start/diagnostics helpers.
+  busy/errors, and the serialized update queue; `src/hooks/useAppUpdater.ts` —
+  manual update check, download/install progress, and explicit restart state
+  using the updater/process JS plugins; `src/lib/colima.ts` — shared types and
+  pure start/diagnostics helpers.
 - `src/App.test.tsx`, `src/lib/colima.test.ts` — Vitest/RTL coverage;
   `src/fixtures/colima-status.json` and `colima-list.json` — contract/list
   fixtures.
+- `scripts/release-macos.mjs` — local release entry point (`pnpm release:macos`
+  and `--dry-run`); `scripts/release-lib.mjs` — pure release guard and artifact
+  helpers; `scripts/release-lib.node-test.mjs` — 30 Node release tests;
+  `scripts/release-branch-ruleset.json` — release-branch ruleset template.
+- `CHANGELOG.md` — release notes source keyed by app version.
+- `.github/workflows/release-promotion-guard.yml` — main-push-only
+  `release-promotion-source` check; no build or publish logic.
 - `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
   tray, and window events; `src-tauri/src/cli.rs` — pure CLI parsers,
   validators, option DTOs, and argument builders; `src-tauri/src/settings.rs` —
@@ -186,6 +232,17 @@ Rules for new code:
   single-instance, autostart, and notification plugin APIs only from Rust; do
   not add JS plugin packages or Tauri capability permissions for them.
   Notification permission is managed in macOS System Settings, not by the app.
+  The updater and process plugins are the intentional JS exceptions:
+  `@tauri-apps/plugin-updater` and `@tauri-apps/plugin-process` are called
+  through `useAppUpdater`, with `updater:default` and `process:allow-restart`.
+- Keep updater behavior manual-only: no automatic check on mount or a timer, no
+  automatic install or restart, separate explicit install and **Restart now**
+  actions, inline errors, and install/restart disabled during busy Colima
+  operations. Updates are signed via the updater public key in
+  `tauri.conf.json`; the private key stays outside the repo.
+- Release only from the clean `release` branch at the same SHA as `main` using
+  `pnpm release:macos`; keep it draft-only and never bypass the promotion check,
+  ruleset, version/changelog, signing, or duplicate-by-SHA guards.
 - Use the shared `SelectedProfile` state for window and tray actions; never
   assume the default profile on a new command path. Profile-list parsing
   accepts both NDJSON and a JSON array.
@@ -207,20 +264,22 @@ Rules for new code:
 All commands use **pnpm** (referenced in `tauri.conf.json` scripts). Do not
 substitute npm/yarn.
 
-| Command            | What                                                |
-| ------------------ | --------------------------------------------------- |
-| `pnpm dev`         | Vite dev server only (port 1420)                    |
-| `pnpm tauri dev`   | Full Tauri desktop app (starts Vite under the hood) |
-| `pnpm build`       | `tsc && vite build`                                 |
-| `pnpm test`        | Run the Vitest frontend suite                       |
-| `pnpm test:watch`  | Run Vitest in watch mode                            |
-| `pnpm tauri build` | Builds and packages the desktop app                 |
-| `pnpm build:macos` | Builds a macOS DMG installer                        |
-| `pnpm build:app`   | Builds the app without bundling                     |
-| `pnpm lint:check`  | ESLint on `src/` plus Prettier check on TS/TSX      |
-| `pnpm lint:fix`    | Auto-fix frontend lint and formatting               |
-| `pnpm lint:rust`   | Run cargo clippy for the Rust project               |
-| `pnpm verify`      | Run the shared CI/pre-commit verification pipeline  |
+| Command              | What                                                                             |
+| -------------------- | -------------------------------------------------------------------------------- |
+| `pnpm dev`           | Vite dev server only (port 1420)                                                 |
+| `pnpm tauri dev`     | Full Tauri desktop app (starts Vite under the hood)                              |
+| `pnpm build`         | `tsc && vite build`                                                              |
+| `pnpm test`          | Run the Vitest frontend suite                                                    |
+| `pnpm test:watch`    | Run Vitest in watch mode                                                         |
+| `pnpm test:release`  | Run the Node release-guard unit tests                                            |
+| `pnpm tauri build`   | Builds and packages the desktop app                                              |
+| `pnpm build:macos`   | Builds the macOS `.app` + DMG (+ updater archive/signature)                      |
+| `pnpm release:macos` | Build, verify, and create a DRAFT local release (`--dry-run` checks guards only) |
+| `pnpm build:app`     | Builds the app without bundling                                                  |
+| `pnpm lint:check`    | ESLint on `src/` plus Prettier check on TS/TSX                                   |
+| `pnpm lint:fix`      | Auto-fix frontend lint and formatting                                            |
+| `pnpm lint:rust`     | Run cargo clippy for the Rust project                                            |
+| `pnpm verify`        | Run the shared CI/pre-commit verification pipeline                               |
 
 The full command reference and post-change matrix are in
 [`docs/development.md`](docs/development.md#after-changing-code).
@@ -241,14 +300,19 @@ The full command reference and post-change matrix are in
   window; later launches start hidden unless **Open window at launch** is
   enabled—use the tray menu's **Open App** item. Autostart, single-instance
   handoff/reopen, and notification delivery need a built `.app` and cannot be
-  fully verified by unit tests.
+  fully verified by unit tests. A signed update download/install/restart needs
+  signed Apple/updater credentials and a published newer release; at this
+  snapshot the Apple credentials are not configured and that flow has not been
+  exercised.
 - **Shared verification pipeline:** `pnpm verify` — the same step the Dockerfile
-  and pre-commit hook run (frontend lint/test/build, Rust checks, Tauri build).
+  and pre-commit hook run (frontend lint/test, Node release tests, frontend
+  build, Rust checks, Tauri build).
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
-- **Tests:** Vitest/RTL tests cover the frontend and Rust unit tests cover the
-  CLI/state logic. `pnpm test`, `cargo test`, and `pnpm verify` run them. Add
-  tests with logic changes and keep them in `pnpm verify`.
+- **Tests:** Vitest/RTL tests cover the frontend, Rust unit tests cover the
+  CLI/state logic, and 30 Node tests cover the release-guard library.
+  `pnpm test`, `cargo test`, `pnpm test:release`, and `pnpm verify` run them.
+  Add tests with logic changes and keep them in `pnpm verify`.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
   the combined script is blocked in a restricted environment, run the
   equivalents directly:
@@ -272,11 +336,29 @@ The full command reference and post-change matrix are in
   `colima-manager`.
 - TypeScript is strict with `noUnusedLocals` and `noUnusedParameters`; remove
   unused values rather than disabling checks.
-- Tauri capabilities are intentionally minimal (`core:default`). Add
-  permissions only when a feature genuinely requires them. Single-instance,
-  autostart, and notification plugins are Rust-owned: there are no JS plugin
-  packages or plugin capability permissions, and notification permission is
-  managed in macOS System Settings.
+- Tauri capabilities are intentionally limited to `core:default`,
+  `updater:default`, and `process:allow-restart`. Add permissions only when a
+  feature genuinely requires them. Single-instance, autostart, and notification
+  plugins stay Rust-owned with no JS plugin packages or permissions; the
+  updater and process plugins are the deliberate JS exception used by
+  `useAppUpdater`. Notification permission is managed in macOS System Settings.
+- **Updates are manual and signed.** Never check on mount or a timer, never
+  auto-install or auto-relaunch; keep an explicit **Download and install
+  update** and a separate **Restart now** (`relaunch()`), progress/status,
+  inline errors, and busy-disabled install/restart. Keep
+  `plugins.updater.endpoints` on the GitHub `latest.json` URL, keep the embedded
+  public key and `requireSignedVersion: true`, and never commit the private key
+  (`~/.tauri/colima-manager.key`). 0.2.0 is the first updater-capable version;
+  0.1.0 requires a manual DMG install.
+- **Releases stay manual, local, and draft-first.** Only the clean `release`
+  branch that exactly mirrors `main` may be released; no CI release workflow or
+  auto publish. Run `pnpm release:macos` (never bypass its checks), which
+  requires the successful `release-promotion-source` check, active
+  release-branch ruleset, version/changelog agreement, signing credentials, and
+  duplicate-by-SHA protection (drafts included), and creates a draft only. The
+  ruleset is still pending post-merge bootstrap at this snapshot; Apple
+  signing/notarization credentials are not configured and no signed release
+  build has been run.
 - First launch always shows the main window. Subsequent launches show it only
   when `open_window_at_launch` is true (default false). Window close hides it;
   closing should not become an exit. Keep the main window `visible:false` and
@@ -331,6 +413,11 @@ The full command reference and post-change matrix are in
   explicitly asks.**
 - **Never publish a release** or make a draft public without explicit user
   confirmation; follow `.skills/publish-release/`.
+- **Do not bypass release governance.** Releases come only from `release` after
+  it exactly fast-forwards to a guarded `main` commit. Never push release-only
+  commits, weaken or bypass the ruleset or promotion check, reuse a commit/tag,
+  or publish automatically. Never print or commit the updater private key or
+  Apple credentials.
 - **Never commit `audit/`**, paste its contents into public docs/commits/PRs, or
   reference private review findings from tracked files.
 - **Do not run state-changing Colima commands casually.** `colima start`,
@@ -343,7 +430,7 @@ The full command reference and post-change matrix are in
   backend re-validation, invalid lifecycle states stay disabled, and every
   operation uses the shared operation lock and activity log.
 - **Do not commit generated or ignored output:** `dist/`, `src-tauri/target/`,
-  `src-tauri/gen/`, `node_modules/`, or `audit/`.
+  `src-tauri/gen/`, `node_modules/`, `.release-artifacts/`, or `audit/`.
 - **Stay scoped.** Do not reformat or rename unrelated files. Do not bypass a
   failing check, disable lint/TypeScript rules, or leave failing checks
   unreported.
@@ -358,10 +445,10 @@ The full command reference and post-change matrix are in
 
 Custom OpenCode skills live under `.skills/`. Load them with `skill` tool when their trigger condition is met.
 
-| Skill                              | Trigger                                                              | Key behavior                                                                                                                                                                                          |
-| ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.skills/code-commit/`             | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks. |
-| `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                               |
-| `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                      |
-| `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                        |
-| `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Creates a draft first, never publishes without separate explicit confirmation, and verifies auth, clean state, version/tag, and the artifact.                                                         |
+| Skill                              | Trigger                                                              | Key behavior                                                                                                                                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.skills/code-commit/`             | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks.               |
+| `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                                             |
+| `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                                    |
+| `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                                      |
+| `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Releases locally from exact-mirror `release`; creates a draft only, never publishes without separate explicit confirmation, and verifies the guard check/ruleset, version/changelog, signing, and duplicate-by-SHA. |

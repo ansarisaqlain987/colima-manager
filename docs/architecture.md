@@ -1,38 +1,44 @@
 # Architecture
 
-**Snapshot:** 2026-12-26, based on `main` @ `6cf1239`.
+**Snapshot:** 2026-12-26, based on `main` @ `27c22ca`.
 
 This document describes how the application is wired at this snapshot. Update
 it whenever a command, data flow, lifecycle rule, or security boundary changes.
 
 ## Big picture
 
-Colima Manager has three layers:
+Colima Manager has four layers:
 
-| Layer      | Location                     | Responsibility                                                                       |
-| ---------- | ---------------------------- | ------------------------------------------------------------------------------------ |
-| React UI   | `src/` (webview)             | Render status, collect clicks, and call Tauri commands.                              |
-| Rust host  | `src-tauri/src/`             | Tauri setup, tray menu, window lifecycle, CLI invocation, status parsing.            |
-| Colima CLI | external `colima` executable | Owns the VM and container runtime; the Rust host only invokes it as a child process. |
+| Layer           | Location                                      | Responsibility                                                                                      |
+| --------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| React UI        | `src/` (webview)                              | Render status, collect clicks, call Tauri commands and the updater/process JS plugin APIs.          |
+| Rust host       | `src-tauri/src/`                              | Tauri setup and plugins, tray menu, window lifecycle, CLI invocation, status parsing, updater host. |
+| Colima CLI      | external `colima` executable                  | Owns the VM and container runtime; the Rust host only invokes it as a child process.                |
+| GitHub Releases | external `latest.json` + signed `.app.tar.gz` | Public updater manifest and signed archive, read only after the user clicks **Check for updates**.  |
 
-There is no HTTP API, database, or remote service. Application state lives in
-React state, webview `localStorage` (per-profile start-option drafts and
-onboarding), app config files (`selected-profile`, `settings.json`, the
-first-run marker), Colima's per-profile `colima.yaml`, and the Colima CLI's own
-state.
+There is no custom HTTP API, database, or remote service. The only remote read
+is the public GitHub Releases updater manifest and signed archive, fetched by
+the Tauri updater plugin after the user clicks **Check for updates**.
+Application state lives in React state, webview `localStorage` (per-profile
+start-option drafts and onboarding), app config files (`selected-profile`,
+`settings.json`, the first-run marker), Colima's per-profile `colima.yaml`, and
+the Colima CLI's own state.
 
 ```text
-React UI (App.tsx, useColima/usePreferences hooks, PreferencesDialog)
+React UI (App.tsx, useColima/usePreferences/useAppUpdater hooks, PreferencesDialog, AboutUpdates)
    │  invoke("get_colima_status")
    │  invoke("get_kubernetes_info")
    │  invoke("colima_start" | "colima_stop" | "colima_restart")
    │  invoke("colima_update" | "colima_prune" | "colima_delete")
    │  invoke("get_preferences" | "update_preferences" | "reset_preferences" | "set_launch_at_login")
-   │  invoke("open_kubernetes_guide" | "open_k3s_requirements")
+   │  invoke("open_kubernetes_guide" | "open_k3s_requirements" | "open_repository")
+   │  plugin-updater check()/downloadAndInstall(), plugin-process relaunch()
    ▼
-Tauri commands in src-tauri/src/lib.rs (CLI helpers in cli.rs, settings store in settings.rs,
+Tauri commands in src-tauri/src/lib.rs (plugins: single-instance, autostart, notification,
+   updater, process; CLI helpers in cli.rs, settings store in settings.rs,
    read-only Kubernetes config/file checks in kubernetes.rs)
    │  spawn_blocking(Command::new(resolved colima)) / read-only config + PATH checks
+   ├── GitHub Releases latest.json + signed .app.tar.gz (manual Check for updates only)
    ▼
 colima status --json / colima <start|stop|restart|update|prune|delete>
 colima.yaml kubernetes.* / KUBECONFIG / PATH kubectl lookup
@@ -53,9 +59,10 @@ same command functions without involving the React UI.
    `PATH`, then calls `colima_manager_lib::run()`.
 2. [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) registers the
    single-instance plugin first, then the autostart plugin (using
-   `MacosLauncher::LaunchAgent` on macOS) and the notification plugin. The main
-   window in [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json) is
-   configured `visible:false` to avoid a flash.
+   `MacosLauncher::LaunchAgent` on macOS), the notification plugin, then the
+   updater and process plugins. The main window in
+   [`src-tauri/tauri.conf.json`](../src-tauri/tauri.conf.json) is configured
+   `visible:false` to avoid a flash.
 3. In `setup`, the app manages the shared `OperationState`, the
    `SelectedProfile`, and a `SettingsStore` loaded from
    `<app_config_dir>/settings.json`; it checks for a `first-run-complete`
@@ -95,11 +102,12 @@ icon is the entry point.
   `StrictMode` to `#root`.
 - [`src/App.tsx`](../src/App.tsx) composes the dashboard: profile switcher,
   selected-profile status, new-profile/start-options forms, activity drawer,
-  health panel, Preferences dialog, onboarding, and error banner.
+  health panel, About & updates card, Preferences dialog, onboarding, and error
+  banner.
 - [`src/components/`](../src/components/) contains `ProfileSwitcher`,
   `StartOptionsFields`, `HealthPanel`, `ActivityPanel`, `LifecycleActions`,
   `LifecycleDialog`, `PreferencesDialog`, `KubernetesPanel`, and
-  `KubernetesFailureGuidance`.
+  `KubernetesFailureGuidance`, plus `AboutUpdates` for the manual updater.
 - [`src/hooks/useColima.ts`](../src/hooks/useColima.ts) owns the status/action
   state machine, profile and diagnostics state, Tauri calls, polling,
   cancellation, and event listeners. It accepts `autoRefresh` and
@@ -108,6 +116,11 @@ icon is the entry point.
   `get_preferences` and exposes preferences updates, reset, launch-at-login
   changes, reload, and per-control saving/error state. Mutations are queued so
   full `Preferences` responses apply in order.
+- [`src/hooks/useAppUpdater.ts`](../src/hooks/useAppUpdater.ts) owns the manual
+  app-update state machine and calls `check`/`downloadAndInstall` from
+  `@tauri-apps/plugin-updater` and `relaunch` from
+  `@tauri-apps/plugin-process`. It exposes update info, download progress,
+  inline check/install/restart errors, and the explicit restart action.
 - [`src/lib/colima.ts`](../src/lib/colima.ts) holds shared TypeScript types and
   pure helpers for start forms, operation phases/cancellation warnings,
   diagnostics, redaction, Kubernetes preference/runtime normalization,
@@ -274,6 +287,18 @@ back to the 10-second default.
 - A collapsible **Health and diagnostics** panel shows the executable path,
   discovery source, COLIMA_PATH value, Colima version, default profile state,
   platform, app version, Re-check, Copy diagnostics, and install/update guides.
+- The **About & updates** card sits after **Health and diagnostics** and
+  renders even while Colima is missing or unavailable. It shows the diagnostics
+  app version (or **Checking…**/**Unavailable**), the Colima
+  version (without a repeated `colima version` prefix), **View repository**,
+  and **Check for updates**. Checking is triggered only by that button; results
+  show an available update's version, date, and notes, or **You're up to
+  date**. An available update has a separate **Download and install update**
+  action with download progress (percentage when the content length is known,
+  otherwise downloaded bytes), then an installed message and a separate
+  **Restart now** action. Check, install, and restart failures are inline
+  alerts; install/restart are disabled with a wait message while a Colima
+  operation is busy.
 - A **Preferences** button in the header opens the modal Preferences dialog.
   The header is rendered during the loading state and when Colima is missing or
   unavailable, and the dialog stays available there. It is an accessible modal
@@ -325,8 +350,9 @@ back to the 10-second default.
 - The welcome card explains the menu-bar behaviour, links to the Colima
   installation guide, and stays dismissed via local storage.
 
-The frontend talks only to registered Tauri commands and events. It never
-spawns processes, opens sockets, or reads files itself.
+The frontend talks to registered Tauri commands and events; the only plugin
+APIs are the updater/process calls in `useAppUpdater`. It never spawns
+processes, opens sockets, or reads files itself.
 
 ## Backend commands
 
@@ -336,28 +362,29 @@ data types live in [`src-tauri/src/cli.rs`](../src-tauri/src/cli.rs). Read-only
 Kubernetes config, kubeconfig, and PATH inspection lives in
 [`src-tauri/src/kubernetes.rs`](../src-tauri/src/kubernetes.rs).
 
-| Command                   | Arguments                                               | What it runs                                                                                                                                                | Returns                             |
-| ------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `get_colima_status`       | optional `profile`                                      | `colima --profile <name> status --json`                                                                                                                     | `Result<ColimaStatus, String>`      |
-| `get_kubernetes_info`     | optional `profile`                                      | Read-only profile config, kubeconfig metadata, and `kubectl` PATH lookup; does not run Colima or `kubectl`                                                  | `Result<KubernetesInfo, String>`    |
-| `list_colima_profiles`    | none                                                    | `colima list --json`                                                                                                                                        | `Result<ColimaProfileList, String>` |
-| `set_selected_profile`    | `profile`                                               | Persists the selection and updates tray state                                                                                                               | `Result<(), String>`                |
-| `cancel_colima_operation` | none                                                    | Sets the cancellation flag on a running action                                                                                                              | `bool`                              |
-| `get_diagnostics`         | none                                                    | Reads path, version, profiles, and platform                                                                                                                 | `Result<ColimaDiagnostics, String>` |
-| `colima_start`            | optional `ColimaStartArgs`                              | `colima start` plus any supplied flags                                                                                                                      | `Result<(), String>`                |
-| `colima_stop`             | optional `ColimaStopArgs` (`profile`, `force`)          | `colima [--profile <name>] stop [--force]`                                                                                                                  | `Result<(), String>`                |
-| `colima_restart`          | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> restart`                                                                                                                           | `Result<(), String>`                |
-| `colima_update`           | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> update`                                                                                                                            | `Result<(), String>`                |
-| `colima_prune`            | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> prune --force`                                                                                                                     | `Result<(), String>`                |
-| `colima_delete`           | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force --data` | `Result<(), String>`                |
-| `open_install_guide`      | none                                                    | macOS `open` on the Colima install URL                                                                                                                      | `Result<(), String>`                |
-| `open_update_guide`       | none                                                    | macOS `open` on the Colima update guide                                                                                                                     | `Result<(), String>`                |
-| `open_kubernetes_guide`   | none                                                    | macOS `open` on `https://colima.run/docs/runtimes/#kubernetes`                                                                                              | `Result<(), String>`                |
-| `open_k3s_requirements`   | none                                                    | macOS `open` on `https://docs.k3s.io/installation/requirements`                                                                                             | `Result<(), String>`                |
-| `get_preferences`         | none                                                    | Reads autostart state, the five persisted preferences, and the settings path                                                                                | `Result<Preferences, String>`       |
-| `update_preferences`      | `patch` (`PreferencesPatch`)                            | Validates and persists the present persisted fields (not launch at login); returns the full snapshot                                                        | `Result<Preferences, String>`       |
-| `reset_preferences`       | none                                                    | Resets the five persisted fields, disables launch at login, and returns `{ preferences, warning }`; a warning reports launch-at-login cleanup/readback trouble after the persisted reset                                       | `Result<ResetPreferencesResult, String>` |
-| `set_launch_at_login`     | `enabled`                                               | Enables/disables login autostart and returns the actual state                                                                                               | `Result<bool, String>`              |
+| Command                   | Arguments                                               | What it runs                                                                                                                                                                             | Returns                                  |
+| ------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `get_colima_status`       | optional `profile`                                      | `colima --profile <name> status --json`                                                                                                                                                  | `Result<ColimaStatus, String>`           |
+| `get_kubernetes_info`     | optional `profile`                                      | Read-only profile config, kubeconfig metadata, and `kubectl` PATH lookup; does not run Colima or `kubectl`                                                                               | `Result<KubernetesInfo, String>`         |
+| `list_colima_profiles`    | none                                                    | `colima list --json`                                                                                                                                                                     | `Result<ColimaProfileList, String>`      |
+| `set_selected_profile`    | `profile`                                               | Persists the selection and updates tray state                                                                                                                                            | `Result<(), String>`                     |
+| `cancel_colima_operation` | none                                                    | Sets the cancellation flag on a running action                                                                                                                                           | `bool`                                   |
+| `get_diagnostics`         | none                                                    | Reads path, version, profiles, and platform                                                                                                                                              | `Result<ColimaDiagnostics, String>`      |
+| `colima_start`            | optional `ColimaStartArgs`                              | `colima start` plus any supplied flags                                                                                                                                                   | `Result<(), String>`                     |
+| `colima_stop`             | optional `ColimaStopArgs` (`profile`, `force`)          | `colima [--profile <name>] stop [--force]`                                                                                                                                               | `Result<(), String>`                     |
+| `colima_restart`          | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> restart`                                                                                                                                                        | `Result<(), String>`                     |
+| `colima_update`           | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> update`                                                                                                                                                         | `Result<(), String>`                     |
+| `colima_prune`            | optional `ColimaLifecycleArgs` (`profile`)              | `colima --profile <name> prune --force`                                                                                                                                                  | `Result<(), String>`                     |
+| `colima_delete`           | optional `ColimaDeleteArgs` (`profile`, `confirm_name`) | Validates the typed confirmation, re-checks that the profile is stopped under the operation lock, then runs `colima --profile <name> delete --force --data`                              | `Result<(), String>`                     |
+| `open_install_guide`      | none                                                    | macOS `open` on the Colima install URL                                                                                                                                                   | `Result<(), String>`                     |
+| `open_update_guide`       | none                                                    | macOS `open` on the Colima update guide                                                                                                                                                  | `Result<(), String>`                     |
+| `open_kubernetes_guide`   | none                                                    | macOS `open` on `https://colima.run/docs/runtimes/#kubernetes`                                                                                                                           | `Result<(), String>`                     |
+| `open_k3s_requirements`   | none                                                    | macOS `open` on `https://docs.k3s.io/installation/requirements`                                                                                                                          | `Result<(), String>`                     |
+| `open_repository`         | none                                                    | macOS `open` on `https://github.com/ansarisaqlain987/colima-manager`                                                                                                                     | `Result<(), String>`                     |
+| `get_preferences`         | none                                                    | Reads autostart state, the five persisted preferences, and the settings path                                                                                                             | `Result<Preferences, String>`            |
+| `update_preferences`      | `patch` (`PreferencesPatch`)                            | Validates and persists the present persisted fields (not launch at login); returns the full snapshot                                                                                     | `Result<Preferences, String>`            |
+| `reset_preferences`       | none                                                    | Resets the five persisted fields, disables launch at login, and returns `{ preferences, warning }`; a warning reports launch-at-login cleanup/readback trouble after the persisted reset | `Result<ResetPreferencesResult, String>` |
+| `set_launch_at_login`     | `enabled`                                               | Enables/disables login autostart and returns the actual state                                                                                                                            | `Result<bool, String>`                   |
 
 The six Colima operation commands are `async`, hand blocking process work to
 `tauri::async_runtime::spawn_blocking`, and share `run_guarded_operation`. It
@@ -368,8 +395,8 @@ streams stdout/stderr lines through `colima-operation-output` events with
 `colima-operation-finished` with `{ action, profile }` (finished also has
 `success`). `get_kubernetes_info` is also async and uses `spawn_blocking` for
 its read-only filesystem work, but it does not take the operation guard and
-does not stream operation events. `set_selected_profile` and the four guide
-openers are synchronous, as are the four preferences commands
+does not stream operation events. `set_selected_profile`, the four guide
+openers, and `open_repository` are synchronous, as are the four preferences commands
 (`get_preferences`, `update_preferences`, `reset_preferences`, and
 `set_launch_at_login`). The old `get_macos_settings` and
 `set_open_window_at_launch` commands and the `MacosSettings` type/registration
@@ -414,8 +441,51 @@ first run; later launches mirror `open_window_at_launch`. The window config is
 `visible:false` so a hidden launch does not flash.
 
 The single-instance, autostart, and notification plugins are initialized in
-`lib.rs` and called only from Rust; no JS plugin packages or plugin capability
-permissions are added.
+`lib.rs` and called only from Rust. The updater and process plugins are also
+initialized there, but are called from `useAppUpdater` through the JS plugin
+packages with the two capability permissions described under
+[App updates](#app-updates).
+
+### App updates
+
+The Tauri updater and process plugins are registered in `lib.rs` after the
+notification plugin. The JS APIs are called only from `useAppUpdater`: `check`
+and `downloadAndInstall` from `@tauri-apps/plugin-updater`, and `relaunch`
+from `@tauri-apps/plugin-process`. The related capability permissions are
+`updater:default` and `process:allow-restart` in
+`src-tauri/capabilities/default.json`.
+
+`src-tauri/tauri.conf.json` sets `bundle.createUpdaterArtifacts: true` and
+`plugins.updater` with the embedded public key, the endpoint
+`https://github.com/ansarisaqlain987/colima-manager/releases/latest/download/latest.json`,
+and `requireSignedVersion: true`. The private updater key is kept outside the
+repository at `~/.tauri/colima-manager.key` and is only referenced by the local
+release tooling (or `TAURI_SIGNING_PRIVATE_KEY`); it is never printed or
+committed.
+
+The updater state machine in `useAppUpdater` moves from `idle` to `checking`,
+then to `up-to-date` or `available`, and from `available` to `installing` and
+`installed`. `check()` runs only from the **Check for updates** button; there
+is no mount effect or timer. A returned `Update` contributes its version,
+optional date, and optional body (release notes), which `AboutUpdates` renders.
+The update object is closed when a new check starts or the component unmounts.
+**Download and install update** is a separate explicit action on the available
+update; progress comes from the updater's `Started`, `Progress`, and `Finished`
+download events (percentage when `contentLength` is known, otherwise downloaded
+bytes; the finished event moves to installing). Success sets `installed` and
+leaves the old build running until the separate **Restart now** action calls
+`relaunch()`; there is no automatic restart. Check, install, and restart errors
+are shown inline, and a failed install keeps the update available for retry.
+Install and restart are disabled, with a wait message, while a Colima operation
+is busy; checking is disabled while a check, install, installed, or restart
+state is active. Read-only diagnostics supply the app and Colima versions
+displayed by the card.
+
+Version 0.2.0 is the first build with the updater. Releases before it (0.1.0)
+cannot self-update and need a manual DMG install. A real signed update check,
+download, install, and relaunch has not been exercised at this snapshot: Apple
+signing/notarization credentials are not configured and no signed release build
+has been run.
 
 ### Profile selection
 
@@ -729,7 +799,7 @@ The **Background notifications** switch in Preferences controls
 `notifications_enabled` (default true). Turning it off suppresses all operation
 notifications. Notification permission remains a macOS System Settings choice
 (System Settings → Notifications → Colima Manager); there is no in-app
-permission command or JS plugin surface.
+notification permission command or notification plugin JS API.
 
 ## Security and capabilities
 
@@ -743,16 +813,23 @@ permission command or JS plugin surface.
   profile is stopped while holding the operation lock. The UI keeps
   invalid-state actions disabled.
 - **Minimal Tauri capability.** `src-tauri/capabilities/default.json` applies
-  only `core:default` to the `main` window. Lifecycle actions reuse the
-  existing Tauri invoke surface and add no new permissions. Single-instance,
-  autostart, and notification plugins are Rust-owned; no JS plugin packages or
-  plugin capability permissions were added.
+  `core:default`, `updater:default`, and `process:allow-restart` to the `main`
+  window. Lifecycle actions reuse the existing Tauri invoke surface and add no
+  new permissions. Single-instance, autostart, and notification plugins remain
+  Rust-owned with no JS packages or capabilities; the updater and process
+  plugins are the intentional JS exception for the About & updates card.
 - **Restrictive CSP.** `src-tauri/tauri.conf.json` sets `default-src 'self'`,
   script/style self-only, and `img-src`/`font-src` self plus `data:`.
-- **No frontend network or plugin surface.** The frontend calls only registered
-  Tauri commands and events. The Rust host initializes the single-instance,
-  autostart, and notification plugins. macOS notification permission is a
-  macOS privacy setting managed in System Settings, not a Tauri capability.
+- **Updates are signed and user-initiated.** The only JS plugin APIs are
+  `check`/`downloadAndInstall` from `@tauri-apps/plugin-updater` and `relaunch`
+  from `@tauri-apps/plugin-process` in `useAppUpdater`. The updater reads the
+  HTTPS GitHub `latest.json` endpoint and verifies the embedded public key with
+  `requireSignedVersion: true`; it runs only after the user clicks **Check for
+  updates**, downloads only after **Download and install update**, and
+  relaunches only after **Restart now**. Error text stays inline. macOS
+  notification permission is a macOS privacy setting managed in System
+  Settings, not a Tauri capability. No other frontend network, filesystem, or
+  shell surface is exposed.
 - **Preferences writes are validated in Rust.** `update_preferences` accepts
   only partial persisted fields and validates `refresh_interval_seconds`
   (5..=300); `launch_at_login` is changed only through the dedicated OS
@@ -761,7 +838,8 @@ permission command or JS plugin surface.
   YAML, checks kubeconfig existence, and inspects `PATH` for an executable
   `kubectl`; it spawns neither `colima` nor `kubectl` and takes no operation
   guard. The two Kubernetes guide commands pass fixed URL constants to macOS
-  `open`; the frontend still receives no filesystem or process APIs.
+  `open`; the frontend still receives no general filesystem or shell API (the
+  process plugin is limited to the declared relaunch permission).
 - The window title, size (800×600), `visible:false`, identifier, bundle
   targets, icons, and build hooks live in `src-tauri/tauri.conf.json`.
 
@@ -771,17 +849,82 @@ permission command or JS plugin surface.
   `http://localhost:1420`, runs `pnpm build` before a production build, and
   embeds `../dist`. Its main window is `visible:false`; setup decides whether
   to show it using the first-run/startup-preference rule.
-- Rust dependencies pin Tauri 2.13.1 plus the Rust-only
-  `tauri-plugin-single-instance` 2.5.5, `tauri-plugin-autostart` 2.7.0, and
-  `tauri-plugin-notification` 2.8.1. `serde_yaml_ng` 0.10 parses profile
-  configs, and `tempfile` 3 is a dev-dependency for config tests.
-  `@tauri-apps/api` is 2.13.0 and `@tauri-apps/cli` 2.13.1; no JS plugin
-  packages were added.
+- Rust dependencies pin Tauri 2.13.1 plus
+  `tauri-plugin-single-instance` 2.5.5, `tauri-plugin-autostart` 2.7.0,
+  `tauri-plugin-notification` 2.8.1, `tauri-plugin-updater` 2.14.1, and
+  `tauri-plugin-process` 2.4.0. `serde_yaml_ng` 0.10 parses profile configs,
+  and `tempfile` 3 is a dev-dependency for config tests. `@tauri-apps/api` is
+  2.13.0, `@tauri-apps/cli` 2.13.1, `@tauri-apps/plugin-updater` 2.14.1, and
+  `@tauri-apps/plugin-process` 2.4.0.
+- `bundle.createUpdaterArtifacts` is enabled; `plugins.updater` carries the
+  embedded public key, GitHub latest.json endpoint, and
+  `requireSignedVersion: true` described under [App updates](#app-updates).
+  `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` all
+  carry version 0.2.0.
+- `pnpm build:macos` is `pnpm tauri build --bundles app dmg`; with updater
+  artifacts enabled it emits the `.app`, DMG, `.app.tar.gz`, and its `.sig`.
 - `vite.config.ts` pins port **1420** with `strictPort: true`, ignores
   `src-tauri/**` in the watcher, and uses port 1421 for HMR when
   `TAURI_DEV_HOST` is set.
 - `pnpm build` runs TypeScript (`tsc`) then Vite, producing `dist/`.
 - `cargo` produces the Rust binary; `pnpm tauri build` embeds the frontend.
+
+## Release and distribution
+
+Releases are manual and local; there is no CI release workflow
+(`.github/workflows/release-macos.yml` was removed). The only release-related
+workflow is `.github/workflows/release-promotion-guard.yml`: it runs on `push`
+to `main` with `permissions: contents: read`, no secrets, and no build/publish
+steps. Its job/check is named `release-promotion-source` and fails unless the
+ref is `refs/heads/main`. It supplies the required status check for promoting a
+commit; it does not build a release.
+
+- Only the `release` branch can be released, and it must be an exact
+  fast-forward mirror of `main` (same commit SHA). All changes land on `main`
+  first; never add release-only commits or rewrite history.
+- `pnpm release:macos --dry-run` runs read-only `gh api` guards and prints the
+  plan. `pnpm release:macos` requires macOS, `CI` unset, a clean worktree on
+  `release`, local HEAD == `origin/main` == `origin/release`, an active
+  `release` ruleset requiring `release-promotion-source` from GitHub Actions
+  (integration id 15368) with a successful latest check on HEAD, and the pinned
+  repository. It also requires the three version files to agree with a version
+  greater than the highest published release, a non-empty `CHANGELOG.md`
+  section for that version, no existing tag or intended release, and no
+  published release or draft targeting the same commit SHA (duplicate detection
+  resolves releases to commit SHAs, not commit messages). It checks Apple
+  signing/notarization settings and the updater signing key without printing
+  values.
+- The script runs `pnpm build:macos`, verifies `codesign` (including a Developer
+  ID Application authority), `xcrun stapler validate`, and `spctl`, stages
+  `Colima.Manager_<version>_<arch>.dmg`,
+  `Colima.Manager_<version>_<arch>.app.tar.gz`, its `.sig`, `latest.json`, and
+  release notes under ignored `.release-artifacts/`, rechecks state, then runs
+  `gh release create ... --draft --target <full HEAD SHA>`. `latest.json`
+  contains `version`, `notes`, `pub_date`, and identical entries for
+  `darwin-<arch>` and `darwin-<arch>-app`. It never publishes, deletes,
+  overwrites, force-pushes, or moves tags.
+- `.github/workflows/release-promotion-guard.yml`,
+  `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
+  history, signed commits, required `release-promotion-source` check from
+  integration 15368, no bypass actors), and the 30 Node tests
+  (`pnpm test:release`) make up the guard tooling. `pnpm verify` includes those
+  tests.
+- **Bootstrap is pending at this snapshot.** The ruleset has not been applied
+  yet and `release` is currently unprotected. After the feature merges to
+  `main`: wait for the successful `release-promotion-source` check on that
+  merge commit, fast-forward `release` while it is still unprotected
+  (`force=false`), then apply the ruleset from
+  `scripts/release-branch-ruleset.json` and verify
+  `GET /repos/ansarisaqlain987/colima-manager/rules/branches/release`. The
+  release script fails closed until this is done. The step-by-step commands
+  live in [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
+- **Signing state:** Apple signing/notarization credentials are not currently
+  configured and no signed release build has been run. The updater key is at
+  `~/.tauri/colima-manager.key` (public key embedded) and must never be
+  printed, committed, or rotated just to pass a build.
+
+Full policy and commands:
+[`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
 
 ## Current implementation notes
 
@@ -824,6 +967,13 @@ changing it:
   validated.
 - `Health and diagnostics` shows executable/path source, version, default
   profile, platform, and app version, with Re-check and Copy diagnostics.
+- `AboutUpdates` sits below health/diagnostics, shows the app/Colima versions
+  and repository link, and drives the manual updater state through
+  `useAppUpdater`. It has no mount/timer check, no automatic install, and no
+  automatic relaunch. `open_repository` opens the fixed GitHub URL. Version
+  0.2.0 is the first updater-capable version; 0.1.0 needs a manual DMG install.
+  Apple signing/notarization credentials are not configured, no signed release
+  build has been run, and the release ruleset bootstrap is still pending.
 - The header **Preferences** dialog (via `usePreferences`) is available even
   when Colima is missing or unavailable. It controls auto-refresh/interval,
   background notifications, confirm before stopping, default profile, launch at

@@ -1087,6 +1087,7 @@ const COLIMA_INSTALL_URL: &str = "https://github.com/abiosoft/colima#installatio
 const COLIMA_UPDATE_URL: &str = "https://colima.run/docs/installation/#updating-colima";
 const KUBERNETES_GUIDE_URL: &str = "https://colima.run/docs/runtimes/#kubernetes";
 const K3S_REQUIREMENTS_URL: &str = "https://docs.k3s.io/installation/requirements";
+const REPOSITORY_URL: &str = "https://github.com/ansarisaqlain987/colima-manager";
 
 fn open_external_url(url: &str, description: &str) -> Result<(), String> {
     Command::new("open")
@@ -1116,6 +1117,11 @@ fn open_k3s_requirements() -> Result<(), String> {
     open_external_url(K3S_REQUIREMENTS_URL, "the k3s requirements guide")
 }
 
+#[tauri::command]
+fn open_repository() -> Result<(), String> {
+    open_external_url(REPOSITORY_URL, "the Colima Manager repository")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1136,6 +1142,8 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             app.manage(OperationState::default());
             let config_directory = app.path().app_config_dir().ok();
@@ -1313,6 +1321,7 @@ pub fn run() {
             open_update_guide,
             open_kubernetes_guide,
             open_k3s_requirements,
+            open_repository,
             get_preferences,
             update_preferences,
             reset_preferences,

@@ -12,7 +12,7 @@ truth for repository rules.
 4. [development.md](development.md) — commands and required checks.
 5. The exact source files for the area you will change.
 
-The docs describe the code based on `main` @ `6cf1239` (2026-12-26). Trust the
+The docs describe the code based on `main` @ `27c22ca` (2026-12-26). Trust the
 code if it differs, then fix the docs in the same change.
 
 ## Mental model
@@ -20,24 +20,55 @@ code if it differs, then fix the docs in the same change.
 - React 19 + TypeScript UI in `src/App.tsx` + `src/components/` (styles in
   `src/App.css`). The `useColima` hook owns status/profile/diagnostic/action
   state and accepts `autoRefresh`/`refreshIntervalSeconds` from preferences;
-  `usePreferences` owns preference loading and saves. Shared types and pure
-  helpers live in `src/lib/colima.ts`.
+  `usePreferences` owns preference loading and saves; `useAppUpdater` owns the
+  manual app-update state and calls the updater/process JS plugins. Shared
+  types and pure helpers live in `src/lib/colima.ts`.
 - Tauri 2 + Rust host in `src-tauri/src/lib.rs` (pure CLI helpers in
   `src-tauri/src/cli.rs`, preference storage in `src-tauri/src/settings.rs`,
   notification gating/copy in `src-tauri/src/notifications.rs`, and read-only
   Kubernetes config/file/PATH inspection in `src-tauri/src/kubernetes.rs`);
   `main.rs` is only bootstrap. The single-instance, autostart, and notification
-  plugins are Rust-owned.
-- Twenty registered commands: `get_colima_status`, `get_kubernetes_info`,
+  plugins are Rust-owned. The updater and process plugins are registered in
+  `lib.rs` but intentionally called from the frontend through
+  `@tauri-apps/plugin-updater` 2.14.1 and `@tauri-apps/plugin-process` 2.4.0 in
+  `useAppUpdater`, with the `updater:default` and `process:allow-restart`
+  capability permissions.
+- Twenty-one registered commands: `get_colima_status`, `get_kubernetes_info`,
   `list_colima_profiles`, `set_selected_profile`, `cancel_colima_operation`,
   `get_diagnostics`, `colima_start`, `colima_stop`, `colima_restart`,
   `colima_update`, `colima_prune`, `colima_delete`, `open_install_guide`,
   `open_update_guide`, `open_kubernetes_guide`, `open_k3s_requirements`,
-  `get_preferences`, `update_preferences`, `reset_preferences`, and
-  `set_launch_at_login`. The old `get_macos_settings` and
-  `set_open_window_at_launch` commands and the `MacosSettings` type are gone.
+  `open_repository`, `get_preferences`, `update_preferences`,
+  `reset_preferences`, and `set_launch_at_login`. The old
+  `get_macos_settings` and `set_open_window_at_launch` commands and the
+  `MacosSettings` type are gone.
+- The **About & updates** card (`AboutUpdates`, rendered after diagnostics and
+  available even when Colima is missing/unavailable) shows app and Colima
+  versions plus **View repository** (`open_repository`), and drives
+  manual updates through `useAppUpdater`. **Check for updates** is the only
+  check trigger—never mount or a timer; an available update shows
+  version/date/notes; **Download and install update** streams progress and is
+  separate from **Restart now**, which calls plugin-process `relaunch()`; all
+  errors are inline; install/restart are disabled while a Colima operation is
+  busy. `tauri.conf.json` has `plugins.updater` (GitHub `latest.json` endpoint,
+  embedded public key, `requireSignedVersion: true`) and
+  `bundle.createUpdaterArtifacts: true`; the local updater key is
+  `~/.tauri/colima-manager.key`, never committed. 0.2.0 is the first
+  updater-capable version; 0.1.0 needs a manual DMG install.
+- Releases are manual, local macOS releases via `pnpm release:macos` from a
+  clean `release` checkout that exactly mirrors `main` (same SHA; land every
+  change on `main` first). There is no CI release workflow; the main-push-only
+  `release-promotion-source` check gates promotion. The script verifies that
+  check and the active release ruleset, matching/newer versions and
+  `CHANGELOG.md` notes, signing/notarization, and duplicate release/draft/tag
+  conflicts by commit SHA, then builds signed `.app`/DMG/updater artifacts,
+  generates `latest.json`, and creates a **draft** only. At this snapshot the
+  ruleset is not applied yet (post-merge bootstrap pending) and Apple
+  signing/notarization credentials are not configured; no signed release build
+  has been run.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
-  spawns processes or touches the filesystem itself.
+  spawns processes or touches the filesystem directly. Its only JS plugin calls
+  are the updater/process APIs in `useAppUpdater`.
 - The selected profile is shared by window/tray and persisted in the app config
   directory. Profile cards come from `colima list --json` (NDJSON or array);
   `ColimaProfile.kubernetes` is then enriched in Rust from the profile's
@@ -142,11 +173,29 @@ code if it differs, then fix the docs in the same change.
 - **Rust crate name is `colima_manager_lib`**; npm package is
   `colima-manager`.
 - **Use pnpm only.** Do not introduce npm/yarn scripts or lockfiles.
-- **Tauri capabilities are intentionally minimal** (`core:default`). Add new
-  permissions only when the feature genuinely needs them, and update the
-  capability file. The single-instance, autostart, and notification plugins are
-  Rust-owned: do not add JS plugin packages or capability permissions for
-  them. Notification permission is managed in macOS System Settings.
+- **Tauri capabilities are intentionally limited** to `core:default`,
+  `updater:default`, and `process:allow-restart`. Add new permissions only when
+  the feature genuinely needs them, and update the capability file.
+  Single-instance, autostart, and notification plugins stay Rust-owned with no
+  JS packages or capability permissions; the updater and process plugins are
+  the deliberate JS exception. Notification permission is managed in macOS
+  System Settings.
+- **Updates are manual and signed.** Never check on mount or a timer, never
+  auto-install or auto-relaunch. Keep **Download and install update** and
+  **Restart now** separate, progress and inline errors visible, and
+  install/restart disabled during busy Colima operations. Keep
+  `plugins.updater` on the GitHub `latest.json` endpoint with the embedded
+  public key and `requireSignedVersion: true`; never commit or print
+  `~/.tauri/colima-manager.key`. 0.2.0 is the first updater-capable version;
+  0.1.0 must be installed manually.
+- **Releases are manual, local, exact-mirror, and draft-first.** Only a clean
+  `release` at the same SHA as `main` may be released; no release-only commits,
+  no CI release workflow, no auto publish. Do not bypass the
+  `release-promotion-source` check, release ruleset, version/changelog,
+  signing, or duplicate-by-SHA guards. `pnpm release:macos` creates a draft
+  only. The ruleset bootstrap is still pending at this snapshot and Apple
+  signing/notarization credentials are not configured; no signed release build
+  has been run.
 - **Startup follows the persisted preference.** The first run always shows the
   window and writes a `first-run-complete` marker; later runs show it only when
   `open_window_at_launch` is true (default false). Load and save through
@@ -399,6 +448,56 @@ code if it differs, then fix the docs in the same change.
 5. Update [architecture.md](architecture.md) and
    [development.md](development.md) as needed.
 
+### Change the updater or About & updates card
+
+1. `AboutUpdates.tsx` renders the app/Colima versions, repository link, and
+   update states; `useAppUpdater.ts` owns the state machine, errors, progress,
+   and plugin calls (`check`/`downloadAndInstall` from
+   `@tauri-apps/plugin-updater`, `relaunch` from
+   `@tauri-apps/plugin-process`). `App.tsx` wires the card after diagnostics
+   and `open_repository`.
+2. Keep updates opt-in: no `useEffect` check, no timer, no auto-install, no
+   auto-relaunch. Keep **Download and install update** and **Restart now**
+   separate, progress/status visible, errors inline, and install/restart
+   disabled while a Colima operation is busy.
+3. Update `tauri.conf.json` (`plugins.updater.endpoints`, embedded `pubkey`,
+   `requireSignedVersion: true`, `bundle.createUpdaterArtifacts: true`),
+   capability permissions (`updater:default`, `process:allow-restart`), and the
+   matching Rust/JS plugin versions together. Do not add other JS plugin APIs.
+4. Add or update Vitest coverage for request-only checks, update details,
+   explicit install/restart, progress, errors, and busy disabling; run
+   `pnpm lint:check`, `pnpm test`, and `pnpm build`. A signed end-to-end update
+   needs Apple signing/notarization credentials, signed artifacts, and a
+   published newer release; at this snapshot those credentials are not
+   configured and no signed release has been run.
+5. Update [architecture.md](architecture.md),
+   [development.md](development.md), and the release skill docs as needed.
+
+### Change release tooling, guard workflow, or ruleset
+
+1. Keep pure checks in `scripts/release-lib.mjs`, orchestration in
+   `scripts/release-macos.mjs`, and tests in
+   `scripts/release-lib.node-test.mjs`; the ruleset template is
+   `scripts/release-branch-ruleset.json`.
+2. Preserve the policy: only a clean `release` checkout at the same SHA as
+   `origin/main` and `origin/release`; a successful `release-promotion-source`
+   GitHub Actions check (integration id 15368) on HEAD; active ruleset;
+   agreeing version greater than the highest published; matching non-empty
+   `CHANGELOG.md` notes; signing/notarization preflight; duplicate detection by
+   commit SHA (published releases and drafts); draft-only creation; no
+   force/delete/overwrite/publish. Keep `--dry-run` read-only.
+3. The guard workflow runs only on pushes to `main`, has read-only content
+   permissions, no secrets, no build/publish logic, and its required job/check
+   name must stay `release-promotion-source`. Keep the ruleset requirements
+   aligned (no bypass actors).
+4. Add Node tests for each guard and run `pnpm test:release` (also part of
+   `pnpm verify`). After bootstrap, `pnpm release:macos --dry-run` is the
+   read-only preflight. Do not apply the ruleset before the post-merge guard
+   check exists; bootstrap is pending at this snapshot.
+5. Never print or commit the updater key or Apple credentials. Update
+   [development.md](development.md), [architecture.md](architecture.md),
+   `AGENTS.md`, and `.skills/publish-release/` when the process changes.
+
 ### Add a dependency, permission, or config key
 
 1. JS dependency: use `pnpm add`, commit `package.json` and
@@ -406,8 +505,12 @@ code if it differs, then fix the docs in the same change.
 2. Rust dependency: edit `src-tauri/Cargo.toml`; the lockfile updates through
    Cargo. Rust-only plugins such as single-instance, autostart, and
    notifications do not add JS packages; initialize and call them from Rust.
+   The updater and process plugins intentionally pair their Rust plugins with
+   JS packages and capability permissions.
 3. Tauri permission: edit `src-tauri/capabilities/default.json` and explain why
-   it is needed. Do not add capability permissions for Rust-owned plugins.
+   it is needed. Do not add capability permissions for Rust-owned plugins; the
+   existing `updater:default` and `process:allow-restart` are the only JS plugin
+   exception.
 4. App/window config: edit `src-tauri/tauri.conf.json`; runtime preferences go
    through `SettingsStore` in `<app_config_dir>/settings.json` (preserve
    unknown fields, validate refresh intervals, keep launch at login OS-managed),
@@ -427,6 +530,11 @@ code if it differs, then fix the docs in the same change.
   implicitly, and never push.
 - **Never publish a release** or change a draft to public without explicit user
   confirmation. Follow the `.skills/publish-release/` skill.
+- **Do not bypass release governance.** Release only from a clean `release`
+  branch at the same SHA as `main`, after its `release-promotion-source` check
+  and the release ruleset pass. Never add release-only commits, weaken/bypass
+  the check or ruleset, reuse a commit/tag, or publish automatically. Never
+  print or commit the updater private key or Apple credentials.
 - **Never commit `audit/`.** It exists only locally and is ignored by git. Do
   not quote private review notes in public docs, commits, or PRs. If the folder
   is present, update `audit/progress.md` as work on its items progresses, but
@@ -442,7 +550,7 @@ code if it differs, then fix the docs in the same change.
   backend re-validation, invalid-state disabling, the shared operation lock,
   and activity/cancel/timeout behavior. Do not bypass them to simplify a test.
 - **Do not commit generated output:** `dist/`, `src-tauri/target/`,
-  `src-tauri/gen/`, `node_modules/`.
+  `src-tauri/gen/`, `node_modules/`, `.release-artifacts/`.
 - **Stay scoped.** Do not rename or reformat unrelated files. If a refactor is
   necessary, keep it separate from behavior changes where possible.
 - **Do not bypass the checks.** If a check fails, fix the cause or report the
@@ -464,7 +572,8 @@ Before handing work back:
       Dockerfile — plus any targeted checks in
       [development.md](development.md#after-changing-code).
 - [ ] Tests were added or updated when logic changed: Rust tests via
-      `cargo test`, frontend tests via `pnpm test`; both run in `pnpm verify`.
+      `cargo test`, frontend tests via `pnpm test`, and release-guard tests via
+      `pnpm test:release`; all run in `pnpm verify`.
 - [ ] For Kubernetes changes, live `status.kubernetes` stays separate from
       saved config, `get_kubernetes_info` stays read-only, start flags remain
       tri-state (`--kubernetes` / `--kubernetes=false`, never
@@ -484,6 +593,16 @@ Before handing work back:
       (typed profile name for Delete), are re-validated in Rust, stay disabled
       in invalid states, and use the shared lock, activity log, cancellation,
       and timeout.
+- [ ] For updater/About changes, checks stay manual (no mount/timer check, no
+      auto-install/relaunch), install and restart stay separate explicit
+      actions, errors are inline, and install/restart stay disabled while a
+      Colima operation is busy. The updater key stays outside the repo, and no
+      signed end-to-end update was claimed without configured credentials and a
+      published signed release.
+- [ ] For release tooling/ruleset changes, the exact-mirror policy, promotion
+      check, version/changelog, signing, duplicate-by-SHA, and draft-only rules
+      remain; `pnpm test:release` passes. The ruleset bootstrap is documented
+      as pending until actually applied.
 - [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules
       or commands changed.
 - [ ] No generated files, secrets, or `audit/` contents are staged/committed.

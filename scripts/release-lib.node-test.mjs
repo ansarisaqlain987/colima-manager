@@ -1,0 +1,717 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+
+import {
+  REPOSITORY,
+  appleApiKeyFileCandidates,
+  buildLatestJson,
+  compareSemver,
+  evaluatePromotionGate,
+  evaluateReleaseSource,
+  evaluateSigningEnv,
+  evaluateVersionOrder,
+  extractChangelogNotes,
+  extractPackageVersion,
+  extractTauriVersion,
+  flattenSlurpedPages,
+  highestPublishedVersion,
+  inspectReleaseConflicts,
+  isFullCommitSha,
+  nodeArchToTauriArch,
+  parseCargoPackageVersion,
+  parseSemver,
+  releaseAssetNames,
+  releaseAssetUrl,
+  releaseTagForVersion,
+  resolveAppVersion,
+  resolveReleaseTarget,
+  serializeLatestJson,
+  updaterSigningKeySetting,
+} from './release-lib.mjs';
+
+const HEAD = '0123456789abcdef0123456789abcdef01234567';
+const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
+const CHECK_NAME = 'release-promotion-source';
+const ACTIONS_APP_ID = 15368;
+
+const validRules = [
+  {
+    type: 'required_status_checks',
+    parameters: {
+      required_status_checks: [{ context: CHECK_NAME, integration_id: ACTIONS_APP_ID }],
+    },
+  },
+];
+
+const successfulRun = {
+  id: 42,
+  name: CHECK_NAME,
+  head_sha: HEAD,
+  status: 'completed',
+  conclusion: 'success',
+  app: { id: ACTIONS_APP_ID },
+};
+
+const baseSource = {
+  ciSet: false,
+  branch: 'release',
+  worktreeStatus: '',
+  repository: REPOSITORY,
+  headSha: HEAD,
+  mainSha: HEAD,
+  releaseSha: HEAD,
+};
+
+test('parseSemver accepts SemVer and rejects malformed versions', () => {
+  assert.deepEqual(parseSemver('1.2.3-alpha.1+build.5'), {
+    raw: '1.2.3-alpha.1+build.5',
+    major: 1,
+    minor: 2,
+    patch: 3,
+    prerelease: ['alpha', '1'],
+    build: ['build', '5'],
+  });
+  assert.equal(parseSemver('0.2.0').prerelease.length, 0);
+  assert.equal(parseSemver('1.2'), null);
+  assert.equal(parseSemver('v1.2.3'), null);
+  assert.equal(parseSemver('01.2.3'), null);
+  assert.equal(parseSemver(null), null);
+});
+
+test('compareSemver follows SemVer precedence and ignores build metadata', () => {
+  assert.equal(compareSemver('0.1.0', '0.2.0'), -1);
+  assert.equal(compareSemver('0.10.0', '0.9.0'), 1);
+  assert.equal(compareSemver('1.2.3', '1.2.3'), 0);
+  assert.equal(compareSemver('1.0.0-alpha', '1.0.0'), -1);
+  assert.equal(compareSemver('1.0.0-alpha.1', '1.0.0-alpha.beta'), -1);
+  assert.equal(compareSemver('1.0.0-beta.2', '1.0.0-beta.11'), -1);
+  assert.equal(compareSemver('1.0.0+build.1', '1.0.0+build.2'), 0);
+  assert.throws(() => compareSemver('1.2', '1.2.3'), /invalid SemVer/i);
+});
+
+test('resolveAppVersion requires valid, identical versions in all three sources', () => {
+  assert.equal(resolveAppVersion({ packageVersion: '0.2.0', tauriVersion: '0.2.0', cargoVersion: '0.2.0' }), '0.2.0');
+  assert.throws(
+    () => resolveAppVersion({ packageVersion: '0.2.0', tauriVersion: '0.3.0', cargoVersion: '0.2.0' }),
+    /App version mismatch: .*tauri\.conf\.json=0\.3\.0/,
+  );
+  assert.throws(
+    () => resolveAppVersion({ packageVersion: '0.2', tauriVersion: '0.2', cargoVersion: '0.2' }),
+    /not valid SemVer/,
+  );
+});
+
+test('version readers select app versions only', () => {
+  assert.equal(extractPackageVersion('{"name":"colima-manager","version":"0.2.0"}'), '0.2.0');
+  assert.equal(extractTauriVersion('{"productName":"Colima Manager","version":"0.2.0"}'), '0.2.0');
+  assert.throws(() => extractPackageVersion('{"name":"missing-version"}'), /non-empty string "version"/);
+
+  const cargo = [
+    '[package]',
+    'name = "colima-manager"',
+    'version = "0.2.0" # app version',
+    '',
+    '[dependencies]',
+    'tauri = { version = "2" }',
+    'other = { version = "9.9.9" }',
+    '',
+    '[package.metadata.example]',
+    'version = "7.7.7"',
+  ].join('\n');
+  assert.equal(parseCargoPackageVersion(cargo), '0.2.0');
+  assert.throws(
+    () => parseCargoPackageVersion('[dependencies]\nversion = "9.9.9"\n'),
+    /Could not find \[package\]\.version/,
+  );
+});
+
+test('extractChangelogNotes returns the matching section without its heading', () => {
+  const changelog = [
+    '# Changelog',
+    '',
+    '## [Unreleased]',
+    '',
+    '### Added',
+    '- New work.',
+    '',
+    '## [0.2.0] - 2026-12-26',
+    '',
+    '### Added',
+    '- Signed updates.',
+    '',
+    '### Fixed',
+    '- A bug.',
+    '',
+    '## [0.1.0] - 2026-07-10',
+    '',
+    'Initial release.',
+  ].join('\n');
+
+  assert.equal(extractChangelogNotes(changelog, '0.2.0'), '### Added\n- Signed updates.\n\n### Fixed\n- A bug.');
+  assert.equal(extractChangelogNotes(changelog, '0.1.0'), 'Initial release.');
+  assert.equal(extractChangelogNotes(changelog, 'Unreleased'), '### Added\n- New work.');
+  assert.throws(() => extractChangelogNotes(changelog, '0.3.0'), /no "## \[0\.3\.0\]" section/);
+  assert.throws(
+    () => extractChangelogNotes('## [0.2.0]\n\n## [0.1.0]\nInitial release.', '0.2.0'),
+    /section "## \[0\.2\.0\]" is empty/,
+  );
+  assert.throws(
+    () => extractChangelogNotes('## [0.2.0]\nOne\n## [0.2.0]\nTwo', '0.2.0'),
+    /multiple "## \[0\.2\.0\]" sections/,
+  );
+});
+
+test('architecture and asset naming helpers map Node names to Tauri names', () => {
+  assert.equal(nodeArchToTauriArch('arm64'), 'aarch64');
+  assert.equal(nodeArchToTauriArch('x64'), 'x86_64');
+  assert.throws(() => nodeArchToTauriArch('ia32'), /Unsupported Node architecture/);
+  assert.equal(releaseTagForVersion('0.2.0'), '0.2.0');
+  assert.throws(() => releaseTagForVersion('v0.2.0'), /not a valid SemVer/);
+  assert.deepEqual(releaseAssetNames('0.2.0', 'aarch64'), {
+    dmg: 'Colima.Manager_0.2.0_aarch64.dmg',
+    updater: 'Colima.Manager_0.2.0_aarch64.app.tar.gz',
+    updaterSignature: 'Colima.Manager_0.2.0_aarch64.app.tar.gz.sig',
+    manifest: 'latest.json',
+  });
+  const names = releaseAssetNames('0.2.0', 'x86_64');
+  assert.ok(Object.values(names).every((name) => !name.includes(' ')));
+  assert.equal(
+    releaseAssetUrl({ tag: '0.2.0', asset: names.updater }),
+    'https://github.com/ansarisaqlain987/colima-manager/releases/download/0.2.0/Colima.Manager_0.2.0_x86_64.app.tar.gz',
+  );
+  assert.equal(isFullCommitSha(HEAD), true);
+  assert.equal(isFullCommitSha('abc123'), false);
+});
+
+test('buildLatestJson emits both macOS platform keys with the same signature and archive URL', () => {
+  const manifest = buildLatestJson({
+    version: '0.2.0',
+    notes: '  ### Added\n\n- Signed updates.  ',
+    pubDate: '2026-12-26T12:34:56.000Z',
+    arch: 'aarch64',
+    signature: '  c2lnbmF0dXJlCg==\n',
+    tag: '0.2.0',
+  });
+
+  assert.deepEqual(Object.keys(manifest), ['version', 'notes', 'pub_date', 'platforms']);
+  assert.deepEqual(Object.keys(manifest.platforms), ['darwin-aarch64', 'darwin-aarch64-app']);
+  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.notes, '### Added\n\n- Signed updates.');
+  assert.equal(manifest.pub_date, '2026-12-26T12:34:56.000Z');
+
+  const expectedUrl =
+    'https://github.com/ansarisaqlain987/colima-manager/releases/download/0.2.0/Colima.Manager_0.2.0_aarch64.app.tar.gz';
+  for (const key of ['darwin-aarch64', 'darwin-aarch64-app']) {
+    assert.deepEqual(manifest.platforms[key], { signature: 'c2lnbmF0dXJlCg==', url: expectedUrl });
+  }
+  assert.equal(manifest.platforms['darwin-aarch64'].signature, manifest.platforms['darwin-aarch64-app'].signature);
+
+  const serialized = serializeLatestJson(manifest);
+  assert.ok(serialized.endsWith('\n'));
+  assert.deepEqual(JSON.parse(serialized), manifest);
+  assert.ok(serialized.includes('"pub_date": "2026-12-26T12:34:56.000Z"'));
+});
+
+test('buildLatestJson supports x86_64 and rejects incomplete release data', () => {
+  const manifest = buildLatestJson({
+    version: '0.2.0',
+    notes: 'Notes',
+    pubDate: '2026-12-26T12:34:56Z',
+    arch: 'x86_64',
+    signature: 'sig',
+  });
+  assert.deepEqual(Object.keys(manifest.platforms), ['darwin-x86_64', 'darwin-x86_64-app']);
+  assert.ok(
+    manifest.platforms['darwin-x86_64'].url.endsWith('/releases/download/0.2.0/Colima.Manager_0.2.0_x86_64.app.tar.gz'),
+  );
+
+  assert.throws(
+    () =>
+      buildLatestJson({
+        version: '0.2.0',
+        notes: '  ',
+        pubDate: '2026-12-26T12:34:56Z',
+        arch: 'aarch64',
+        signature: 'sig',
+      }),
+    /Release notes are empty/,
+  );
+  assert.throws(
+    () =>
+      buildLatestJson({
+        version: '0.2.0',
+        notes: 'Notes',
+        pubDate: '2026-12-26T12:34:56Z',
+        arch: 'aarch64',
+        signature: ' ',
+      }),
+    /signature \(\.sig\) is empty/,
+  );
+  assert.throws(
+    () =>
+      buildLatestJson({ version: '0.2.0', notes: 'Notes', pubDate: '2026-12-26', arch: 'aarch64', signature: 'sig' }),
+    /RFC 3339/,
+  );
+  assert.throws(
+    () =>
+      buildLatestJson({
+        version: '0.2.0',
+        notes: 'Notes',
+        pubDate: '2026-12-26T12:34:56Z',
+        arch: 'arm64',
+        signature: 'sig',
+      }),
+    /Unsupported Tauri architecture/,
+  );
+});
+
+test('highestPublishedVersion ignores drafts and finds the highest published SemVer', () => {
+  const releases = [
+    { tag_name: '0.1.0', draft: false },
+    { tag_name: '0.2.0', draft: false },
+    { tag_name: '0.10.0', draft: true },
+    { tag_name: '0.9.0', draft: false },
+  ];
+  assert.equal(highestPublishedVersion(releases), '0.9.0');
+  assert.equal(highestPublishedVersion([{ tag_name: '0.1.0', draft: true }]), null);
+  assert.equal(highestPublishedVersion([{ tag_name: 'v0.1.0', draft: false }]), '0.1.0');
+  assert.throws(
+    () => highestPublishedVersion([{ tag_name: 'nightly', draft: false }]),
+    /Published release tag "nightly" is not valid SemVer/,
+  );
+});
+
+test('evaluateVersionOrder requires a version newer than the highest published release', () => {
+  const releases = [
+    { tag_name: '0.1.0', draft: false },
+    { tag_name: '0.2.0', draft: false },
+  ];
+  assert.equal(evaluateVersionOrder({ version: '0.3.0', releases }).ok, true);
+  assert.equal(evaluateVersionOrder({ version: '0.3.0', releases: [] }).ok, true);
+  const same = evaluateVersionOrder({ version: '0.2.0', releases });
+  assert.equal(same.ok, false);
+  assert.equal(same.latestPublished, '0.2.0');
+  assert.match(same.problems.join('\n'), /must be greater than the highest published release \(0\.2\.0\)/);
+  assert.equal(evaluateVersionOrder({ version: '0.1.0', releases }).ok, false);
+  assert.equal(evaluateVersionOrder({ version: '0.2', releases }).ok, false);
+});
+
+test('evaluateReleaseSource accepts only a clean release checkout matching main and remote release', () => {
+  assert.deepEqual(evaluateReleaseSource(baseSource), { ok: true, problems: [] });
+
+  const ci = evaluateReleaseSource({ ...baseSource, ciSet: true });
+  assert.equal(ci.ok, false);
+  assert.match(ci.problems.join('\n'), /CI is set/);
+
+  const branch = evaluateReleaseSource({ ...baseSource, branch: 'main' });
+  assert.equal(branch.ok, false);
+  assert.match(branch.problems.join('\n'), /may only run from "release"/);
+
+  const dirty = evaluateReleaseSource({ ...baseSource, worktreeStatus: ' M package.json\n' });
+  assert.equal(dirty.ok, false);
+  assert.match(dirty.problems.join('\n'), /worktree is dirty/);
+
+  const repo = evaluateReleaseSource({ ...baseSource, repository: 'someone/else' });
+  assert.equal(repo.ok, false);
+  assert.match(repo.problems.join('\n'), /pinned to ansarisaqlain987\/colima-manager/);
+});
+
+test('evaluateReleaseSource rejects local HEAD, release, and main drift with promotion guidance', () => {
+  const staleHead = evaluateReleaseSource({ ...baseSource, headSha: OTHER });
+  assert.equal(staleHead.ok, false);
+  assert.match(staleHead.problems.join('\n'), /Local HEAD .* is not origin\/main .* Promote this commit to main first/);
+  assert.match(staleHead.problems.join('\n'), /Local HEAD .* is not origin\/release/);
+
+  const staleRelease = evaluateReleaseSource({ ...baseSource, releaseSha: OTHER });
+  assert.equal(staleRelease.ok, false);
+  assert.match(staleRelease.problems.join('\n'), /origin\/release .* is not origin\/main .* exact fast-forward mirror/);
+
+  const staleMain = evaluateReleaseSource({ ...baseSource, mainSha: OTHER });
+  assert.equal(staleMain.ok, false);
+  assert.match(staleMain.problems.join('\n'), /origin\/release .* is not origin\/main/);
+  assert.match(staleMain.problems.join('\n'), /Local HEAD .* is not origin\/main/);
+
+  const missingSha = evaluateReleaseSource({ ...baseSource, headSha: 'not-a-sha' });
+  assert.equal(missingSha.ok, false);
+  assert.match(missingSha.problems.join('\n'), /Could not determine the full local HEAD commit SHA/);
+});
+
+test('evaluatePromotionGate accepts a successful GitHub Actions check with the exact ruleset', () => {
+  const result = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    checkRuns: [successfulRun],
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.latestCheckRun, successfulRun);
+});
+
+test('evaluatePromotionGate fails clearly when the ruleset is missing or misconfigured', () => {
+  const noRuleset = evaluatePromotionGate({ headSha: HEAD, rules: [], checkRuns: [successfulRun] });
+  assert.equal(noRuleset.ok, false);
+  assert.match(noRuleset.problems.join('\n'), /not yet protected by a ruleset/);
+  assert.match(noRuleset.problems.join('\n'), /bootstrap/);
+  assert.match(noRuleset.problems.join('\n'), /integration_id 15368/);
+
+  const wrongIntegration = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: [
+      {
+        type: 'required_status_checks',
+        parameters: { required_status_checks: [{ context: CHECK_NAME, integration_id: 999 }] },
+      },
+    ],
+    checkRuns: [successfulRun],
+  });
+  assert.equal(wrongIntegration.ok, false);
+  assert.match(wrongIntegration.problems.join('\n'), /integration_id 999; expected 15368/);
+});
+
+test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app checks', () => {
+  const absent = evaluatePromotionGate({ headSha: HEAD, rules: validRules, checkRuns: [] });
+  assert.equal(absent.ok, false);
+  assert.match(absent.problems.join('\n'), /No "release-promotion-source" check run from GitHub Actions/);
+  assert.match(absent.problems.join('\n'), /bootstrap\/check may still be pending/);
+
+  const pending = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    checkRuns: [{ ...successfulRun, status: 'in_progress', conclusion: null }],
+  });
+  assert.equal(pending.ok, false);
+  assert.match(pending.problems.join('\n'), /in_progress/);
+
+  const failed = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    checkRuns: [{ ...successfulRun, conclusion: 'failure' }],
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.problems.join('\n'), /completed\/failure/);
+
+  const wrongApp = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    checkRuns: [{ ...successfulRun, app: { id: 999 } }],
+  });
+  assert.equal(wrongApp.ok, false);
+  assert.match(wrongApp.problems.join('\n'), /No "release-promotion-source" check run from GitHub Actions/);
+
+  const otherSha = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    checkRuns: [{ ...successfulRun, head_sha: OTHER }],
+  });
+  assert.equal(otherSha.ok, false);
+});
+
+test('evaluatePromotionGate evaluates only the latest GitHub Actions check run', () => {
+  const result = evaluatePromotionGate({
+    headSha: HEAD,
+    rules: validRules,
+    checkRuns: [
+      { ...successfulRun, id: 10, conclusion: 'success' },
+      { ...successfulRun, id: 11, conclusion: 'failure' },
+    ],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.latestCheckRun.id, 11);
+  assert.match(result.problems.join('\n'), /completed\/failure/);
+});
+
+test('evaluateSigningEnv accepts Apple ID or App Store Connect API credentials', () => {
+  const appleId = evaluateSigningEnv({
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Example (TEAMID)',
+    APPLE_ID: 'person@example.com',
+    APPLE_PASSWORD: 'app-specific-password',
+    APPLE_TEAM_ID: 'TEAMID',
+  });
+  assert.equal(appleId.ok, true);
+  assert.equal(appleId.notarizationMethod, 'apple-id');
+
+  const apiKey = evaluateSigningEnv({
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Example (TEAMID)',
+    APPLE_API_KEY: 'KEYID12345',
+    APPLE_API_ISSUER: 'issuer-uuid',
+  });
+  assert.equal(apiKey.ok, true);
+  assert.equal(apiKey.notarizationMethod, 'api-key');
+
+  const both = evaluateSigningEnv({
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Example (TEAMID)',
+    APPLE_ID: 'person@example.com',
+    APPLE_PASSWORD: 'secret',
+    APPLE_TEAM_ID: 'TEAMID',
+    APPLE_API_KEY: 'KEYID12345',
+    APPLE_API_ISSUER: 'issuer-uuid',
+  });
+  assert.equal(both.notarizationMethod, 'apple-id');
+});
+
+test('evaluateSigningEnv fails closed for missing, partial, or ad-hoc signing setup', () => {
+  assert.match(evaluateSigningEnv({}).problems.join('\n'), /APPLE_SIGNING_IDENTITY is not set/);
+
+  const partial = evaluateSigningEnv({
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Example (TEAMID)',
+    APPLE_ID: 'person@example.com',
+    APPLE_PASSWORD: 'super-secret-password',
+  });
+  assert.equal(partial.ok, false);
+  assert.equal(partial.notarizationMethod, null);
+  assert.match(partial.problems.join('\n'), /Apple notarization credentials are incomplete/);
+  assert.ok(!partial.problems.join('\n').includes('super-secret-password'));
+  assert.ok(!partial.problems.join('\n').includes('person@example.com'));
+
+  const apiPartial = evaluateSigningEnv({
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Example (TEAMID)',
+    APPLE_API_KEY: 'KEYID12345',
+  });
+  assert.equal(apiPartial.ok, false);
+
+  const adHoc = evaluateSigningEnv({
+    APPLE_SIGNING_IDENTITY: '-',
+    APPLE_API_KEY: 'KEYID12345',
+    APPLE_API_ISSUER: 'issuer-uuid',
+  });
+  assert.equal(adHoc.ok, false);
+  assert.match(adHoc.problems.join('\n'), /ad-hoc signing/);
+});
+
+test('updaterSigningKeySetting defaults to the passwordless local key path', () => {
+  assert.deepEqual(updaterSigningKeySetting({}, '/Users/example'), {
+    key: '/Users/example/.tauri/colima-manager.key',
+    source: 'default',
+  });
+  assert.deepEqual(updaterSigningKeySetting({ TAURI_SIGNING_PRIVATE_KEY: 'key-material' }, '/Users/example'), {
+    key: 'key-material',
+    source: 'environment',
+  });
+  assert.deepEqual(updaterSigningKeySetting({ TAURI_SIGNING_PRIVATE_KEY: '  ' }, '/Users/example'), {
+    key: '/Users/example/.tauri/colima-manager.key',
+    source: 'default',
+  });
+});
+
+test('appleApiKeyFileCandidates mirrors the documented Tauri/App Store Connect lookup', () => {
+  const candidates = appleApiKeyFileCandidates({
+    keyId: 'KEYID12345',
+    cwd: '/repo',
+    homeDir: '/Users/example',
+  });
+  assert.deepEqual(candidates, [
+    '/repo/private_keys/AuthKey_KEYID12345.p8',
+    '/Users/example/private_keys/AuthKey_KEYID12345.p8',
+    '/Users/example/.private_keys/AuthKey_KEYID12345.p8',
+    '/Users/example/.appstoreconnect/private_keys/AuthKey_KEYID12345.p8',
+  ]);
+});
+
+const tagOnly = (tags) => async (tag) => (Object.hasOwn(tags, tag) ? tags[tag] : null);
+const commitishOnly = (commitishes) => async (ref) => {
+  if (!Object.hasOwn(commitishes, ref)) throw new Error(`unknown ref ${ref}`);
+  return commitishes[ref];
+};
+
+test('inspectReleaseConflicts resolves published releases by tag, not target_commitish text', async () => {
+  const result = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.2.0',
+    releases: [
+      {
+        id: 1,
+        tag_name: '0.1.0',
+        draft: false,
+        target_commitish: 'main',
+        html_url: 'https://github.com/ansarisaqlain987/colima-manager/releases/tag/0.1.0',
+      },
+    ],
+    resolveTagCommit: tagOnly({ '0.1.0': HEAD }),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.problems.join('\n'), /Published release "0\.1\.0" already targets HEAD/);
+  assert.equal(result.resolved[0].source, 'tag 0.1.0');
+  assert.equal(result.resolved[0].sha, HEAD);
+});
+
+test('inspectReleaseConflicts refuses a draft targeting HEAD without there being a tag yet', async () => {
+  const releases = [
+    {
+      id: 2,
+      tag_name: '0.2.0',
+      draft: true,
+      target_commitish: HEAD,
+      html_url: 'https://github.com/ansarisaqlain987/colima-manager/releases/edit/untagged-2',
+    },
+  ];
+  const result = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases,
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({ [HEAD]: HEAD }),
+  });
+  assert.equal(result.ok, false);
+  const text = result.problems.join('\n');
+  assert.match(text, /A draft release "0\.2\.0" already targets HEAD/);
+  assert.match(text, /will not delete, overwrite, or publish it/);
+  assert.match(text, /inspect or update that draft manually/i);
+});
+
+test('inspectReleaseConflicts resolves a draft that only has a moving ref', async () => {
+  const result = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [{ id: 3, tag_name: '0.2.0', draft: true, target_commitish: 'main' }],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({ main: HEAD }),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.problems.join('\n'), /A draft release "0\.2\.0" already targets HEAD/);
+});
+
+test('inspectReleaseConflicts allows another release and another draft at a different commit', async () => {
+  const result = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [
+      { id: 1, tag_name: '0.1.0', draft: false, target_commitish: 'main' },
+      { id: 2, tag_name: '0.2.0', draft: true, target_commitish: 'main' },
+    ],
+    resolveTagCommit: tagOnly({ '0.1.0': OTHER }),
+    resolveCommitish: commitishOnly({ main: OTHER }),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.resolved.length, 2);
+});
+
+test('inspectReleaseConflicts refuses the intended tag or release even at another commit', async () => {
+  const sameRelease = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.2.0',
+    releases: [{ id: 1, tag_name: '0.2.0', draft: false, target_commitish: 'main' }],
+    resolveTagCommit: tagOnly({ '0.2.0': OTHER }),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(sameRelease.ok, false);
+  assert.match(sameRelease.problems.join('\n'), /release already uses the intended tag "0\.2\.0"/);
+  assert.match(sameRelease.problems.join('\n'), /Git tag "0\.2\.0" already exists/);
+
+  const tagOnlyExists = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.2.0',
+    releases: [{ id: 1, tag_name: '0.1.0', draft: false, target_commitish: 'main' }],
+    resolveTagCommit: tagOnly({ '0.1.0': OTHER, '0.2.0': OTHER }),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(tagOnlyExists.ok, false);
+  assert.match(tagOnlyExists.problems.join('\n'), /Git tag "0\.2\.0" already exists/);
+});
+
+test('inspectReleaseConflicts fails closed when resolution is ambiguous or unavailable', async () => {
+  const unresolvableDraft = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [{ id: 1, tag_name: '0.2.0', draft: true, target_commitish: 'some-ref' }],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: async () => {
+      throw new Error('ambiguous short SHA');
+    },
+  });
+  assert.equal(unresolvableDraft.ok, false);
+  assert.match(unresolvableDraft.problems.join('\n'), /ambiguous short SHA/);
+  assert.match(unresolvableDraft.problems.join('\n'), /fail closed/);
+
+  const publishedWithoutTag = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [{ id: 1, tag_name: '0.1.0', draft: false, target_commitish: 'main' }],
+    resolveTagCommit: tagOnly({}),
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(publishedWithoutTag.ok, false);
+  assert.match(publishedWithoutTag.problems.join('\n'), /published release tag "0\.1\.0" could not be resolved/);
+  assert.match(publishedWithoutTag.problems.join('\n'), /fail closed/);
+
+  const ambiguousTagCheck = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: '0.3.0',
+    releases: [],
+    resolveTagCommit: async () => {
+      throw new Error('HTTP 502');
+    },
+    resolveCommitish: commitishOnly({}),
+  });
+  assert.equal(ambiguousTagCheck.ok, false);
+  assert.match(ambiguousTagCheck.problems.join('\n'), /Could not check whether the intended tag/);
+});
+
+test('inspectReleaseConflicts can ignore the release just created and verify no other release targets HEAD', async () => {
+  const releases = [
+    { id: 10, tag_name: '0.2.0', draft: true, target_commitish: HEAD },
+    { id: 1, tag_name: '0.1.0', draft: false, target_commitish: 'main' },
+  ];
+  const ignored = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: null,
+    releases,
+    ignoreReleaseIds: [10],
+    resolveTagCommit: tagOnly({ '0.1.0': OTHER, '0.2.0': null }),
+    resolveCommitish: commitishOnly({ [HEAD]: HEAD, main: OTHER }),
+  });
+  assert.equal(ignored.ok, true);
+
+  const notIgnored = await inspectReleaseConflicts({
+    headSha: HEAD,
+    intendedTag: null,
+    releases,
+    resolveTagCommit: tagOnly({ '0.1.0': OTHER }),
+    resolveCommitish: commitishOnly({ [HEAD]: HEAD, main: OTHER }),
+  });
+  assert.equal(notIgnored.ok, false);
+  assert.match(notIgnored.problems.join('\n'), /A draft release "0\.2\.0" already targets HEAD/);
+});
+
+test('resolveReleaseTarget uses an existing tag before a draft target_commitish', async () => {
+  const target = await resolveReleaseTarget({
+    release: { tag_name: '0.2.0', draft: true, target_commitish: HEAD },
+    resolveTagCommit: tagOnly({ '0.2.0': OTHER }),
+    resolveCommitish: commitishOnly({ [HEAD]: HEAD }),
+  });
+  assert.deepEqual(target, { sha: OTHER, source: 'tag 0.2.0' });
+});
+
+test('flattenSlurpedPages flattens paginated release pages and check-run pages', () => {
+  assert.deepEqual(flattenSlurpedPages([[{ id: 1 }], [{ id: 2 }, { id: 3 }]]), [{ id: 1 }, { id: 2 }, { id: 3 }]);
+  assert.deepEqual(flattenSlurpedPages([{ check_runs: [{ id: 1 }] }, { check_runs: [{ id: 2 }] }], 'check_runs'), [
+    { id: 1 },
+    { id: 2 },
+  ]);
+  assert.deepEqual(flattenSlurpedPages(null), []);
+});
+
+test('release-branch ruleset template pins the promotion check and required protections', () => {
+  const ruleset = JSON.parse(fs.readFileSync(new URL('./release-branch-ruleset.json', import.meta.url), 'utf8'));
+  assert.equal(ruleset.target, 'branch');
+  assert.equal(ruleset.enforcement, 'active');
+  assert.deepEqual(ruleset.conditions.ref_name.include, ['refs/heads/release']);
+
+  const ruleTypes = ruleset.rules.map((rule) => rule.type);
+  for (const expected of [
+    'deletion',
+    'non_fast_forward',
+    'required_linear_history',
+    'required_signatures',
+    'required_status_checks',
+  ]) {
+    assert.ok(ruleTypes.includes(expected), `ruleset should include ${expected}`);
+  }
+
+  const statusRule = ruleset.rules.find((rule) => rule.type === 'required_status_checks');
+  assert.deepEqual(statusRule.parameters.required_status_checks, [
+    { context: CHECK_NAME, integration_id: ACTIONS_APP_ID },
+  ]);
+});
