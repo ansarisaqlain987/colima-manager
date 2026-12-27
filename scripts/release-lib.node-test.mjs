@@ -32,6 +32,7 @@ import {
   resolveReleaseTarget,
   serializeLatestJson,
   updaterSigningKeySetting,
+  withoutAppleSigningEnvironment,
 } from './release-lib.mjs';
 
 const HEAD = '0123456789abcdef0123456789abcdef01234567';
@@ -462,6 +463,28 @@ test('evaluateUpdaterSigningPreflight needs only the updater key, never Apple cr
   });
   assert.equal(unreadable.ok, false);
   assert.match(unreadable.problems.join('\n'), /not readable: EACCES/);
+});
+
+test('withoutAppleSigningEnvironment strips inherited Apple signing variables', () => {
+  const env = {
+    PATH: '/usr/bin',
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Example',
+    APPLE_CERTIFICATE: 'certificate-data',
+    APPLE_CERTIFICATE_PASSWORD: 'password',
+    APPLE_ID: 'person@example.com',
+    APPLE_PASSWORD: 'app-specific-password',
+    APPLE_TEAM_ID: 'TEAMID',
+    APPLE_API_KEY: 'KEYID12345',
+    APPLE_API_ISSUER: 'issuer-uuid',
+    APPLE_API_KEY_PATH: '/tmp/AuthKey.p8',
+    TAURI_SIGNING_PRIVATE_KEY: 'updater-key',
+  };
+
+  assert.deepEqual(withoutAppleSigningEnvironment(env), {
+    PATH: '/usr/bin',
+    TAURI_SIGNING_PRIVATE_KEY: 'updater-key',
+  });
+  assert.deepEqual(withoutAppleSigningEnvironment({}), {});
 });
 
 test('formatReleasePlan describes an unsigned GitHub Release and warns about Gatekeeper', () => {

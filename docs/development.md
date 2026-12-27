@@ -60,28 +60,28 @@ commands do not exist there, so use it only for purely visual work and expect
 
 Run these from the repository root unless a command says otherwise.
 
-| Command                        | What it does                                                            | When to use it                                 |
-| ------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------- |
-| `pnpm install`                 | Install JS dependencies from the lockfile                               | After pulling or changing JS dependencies      |
-| `pnpm dev`                     | Start Vite only on port 1420                                            | Frontend-only visual work; not the desktop app |
-| `pnpm tauri dev`               | Start Vite + Rust and launch the desktop app                            | Whenever testing real app behaviour            |
-| `pnpm build`                   | `tsc && vite build` → `dist/`                                           | After frontend/TS changes                      |
-| `pnpm test`                    | Run the Vitest suite once                                               | After frontend logic changes                   |
-| `pnpm test:watch`              | Run Vitest in watch mode                                                | While writing frontend tests                   |
-| `pnpm test:release`            | Run the Node release-guard tests (36 tests)                             | After changing `scripts/release-*.mjs`         |
-| `pnpm preview`                 | Preview the built Vite output                                           | Quick check of the web build only              |
-| `pnpm tauri build`             | Build/package the desktop app                                           | Release-style local check                      |
-| `pnpm build:macos`             | `pnpm tauri build --bundles app dmg` (plus updater archive/signature)   | Build the macOS `.app` and DMG locally         |
-| `pnpm release:macos`           | Local unsigned (or ad-hoc) release: guards, build, verify, **draft** only | Manual release from `release` (never `main`) |
-| `pnpm release:macos --dry-run` | Read-only release guards and printed plan                               | Preflight before a real local release          |
-| `pnpm build:app`               | `pnpm tauri build --no-bundle`                                          | Compile the app without installers             |
-| `pnpm lint:check`              | ESLint `src/` + Prettier check on TS/TSX                                | After frontend edits                           |
-| `pnpm lint:fix`                | ESLint `--fix` + Prettier write                                         | To auto-fix frontend style issues              |
-| `pnpm lint:rust`               | `cargo clippy --manifest-path Cargo.toml` in `src-tauri`                | Quick Rust lint (does not add `-D warnings`)   |
-| `pnpm verify`                  | Shared CI/pre-commit verification pipeline                              | Before handing off; also runs on commit        |
-| `pnpm verify:rust`             | Rust fmt-check, Clippy (`-D warnings`), `cargo check`, and `cargo test` | Rust-only slice of `pnpm verify`               |
-| `pnpm lint-staged-run`         | Run lint-staged directly                                                | Debugging pre-commit staging checks            |
-| `pnpm tauri`                   | Pass a command through to the Tauri CLI                                 | Other Tauri CLI operations                     |
+| Command                        | What it does                                                              | When to use it                                 |
+| ------------------------------ | ------------------------------------------------------------------------- | ---------------------------------------------- |
+| `pnpm install`                 | Install JS dependencies from the lockfile                                 | After pulling or changing JS dependencies      |
+| `pnpm dev`                     | Start Vite only on port 1420                                              | Frontend-only visual work; not the desktop app |
+| `pnpm tauri dev`               | Start Vite + Rust and launch the desktop app                              | Whenever testing real app behaviour            |
+| `pnpm build`                   | `tsc && vite build` → `dist/`                                             | After frontend/TS changes                      |
+| `pnpm test`                    | Run the Vitest suite once                                                 | After frontend logic changes                   |
+| `pnpm test:watch`              | Run Vitest in watch mode                                                  | While writing frontend tests                   |
+| `pnpm test:release`            | Run the Node release-guard tests (37 tests)                               | After changing `scripts/release-*.mjs`         |
+| `pnpm preview`                 | Preview the built Vite output                                             | Quick check of the web build only              |
+| `pnpm tauri build`             | Build/package the desktop app                                             | Release-style local check                      |
+| `pnpm build:macos`             | `pnpm tauri build --bundles app dmg` (plus updater archive/signature)     | Build the macOS `.app` and DMG locally         |
+| `pnpm release:macos`           | Local unsigned (or ad-hoc) release: guards, build, verify, **draft** only | Manual release from `release` (never `main`)   |
+| `pnpm release:macos --dry-run` | Read-only release guards and printed plan                                 | Preflight before a real local release          |
+| `pnpm build:app`               | `pnpm tauri build --no-bundle`                                            | Compile the app without installers             |
+| `pnpm lint:check`              | ESLint `src/` + Prettier check on TS/TSX                                  | After frontend edits                           |
+| `pnpm lint:fix`                | ESLint `--fix` + Prettier write                                           | To auto-fix frontend style issues              |
+| `pnpm lint:rust`               | `cargo clippy --manifest-path Cargo.toml` in `src-tauri`                  | Quick Rust lint (does not add `-D warnings`)   |
+| `pnpm verify`                  | Shared CI/pre-commit verification pipeline                                | Before handing off; also runs on commit        |
+| `pnpm verify:rust`             | Rust fmt-check, Clippy (`-D warnings`), `cargo check`, and `cargo test`   | Rust-only slice of `pnpm verify`               |
+| `pnpm lint-staged-run`         | Run lint-staged directly                                                  | Debugging pre-commit staging checks            |
+| `pnpm tauri`                   | Pass a command through to the Tauri CLI                                   | Other Tauri CLI operations                     |
 
 Rust, frontend, and Node release-guard tests are all part of `pnpm verify`. See
 [Testing](#testing).
@@ -169,7 +169,7 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 At this snapshot:
 
 - The suites contain 61 Rust tests, 125 Vitest tests (99 in
-  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 36 Node
+  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 37 Node
   release-guard tests in `scripts/release-lib.node-test.mjs`.
 - Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
   `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
@@ -436,7 +436,8 @@ kept in sync through normal PRs.
   version, and the updater minisign key
   (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
   `~/.tauri/colima-manager.key`). It does not require or use Apple
-  signing/notarization credentials, certificates, or tools. It refuses
+  signing/notarization credentials, certificates, or tools, and it strips
+  inherited `APPLE_*` variables from the Tauri build environment. It refuses
   duplicates by commit SHA across published releases, drafts, and all
   repository tags pointing at HEAD, prints only whether the updater key is
   present, builds the unsigned (or Tauri default ad-hoc) app and DMG with
@@ -478,24 +479,24 @@ kept in sync through normal PRs.
 
 ## Troubleshooting
 
-| Symptom                                                  | Check                                                                                                                                                                                                                                                                                                                          |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| App window is not visible after `pnpm tauri dev`         | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable it in **Preferences**. A fresh first run always shows the window.                                                                                                                         |
-| Launch at login does not take effect                     | Check **Preferences** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                                                                                                                                                |
-| No notification after an operation                       | Notifications only appear when **Background notifications** is on and the operation finishes while the window is hidden or minimized. Check **Preferences** and **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt.                                                                    |
-| Refresh interval is rejected or reset to 10              | The valid range is 5–300 seconds. `update_preferences` returns `Refresh interval must be between 5 and 300 seconds.` for invalid input; an invalid value already stored in `settings.json` normalizes to 10 on load. Check the message under the interval control.                                                             |
-| Reset reports launch-at-login failure                    | The persisted preferences were reset before launch at login is disabled, so the dialog shows the warning and already reflects the reset defaults. Check **Preferences** → **Launch at login** and the macOS login items, then retry.                                                                                           |
-| `colima` not found when launched from Finder/app bundle  | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                                                                                                                                       |
-| Vite fails with "Port 1420 is already in use"            | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                                                                                                                                      |
-| `pnpm lint:check` cannot create a `pnpm dlx` cache       | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                                                                                                                                                   |
-| Frontend says Tauri invoke is unavailable                | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                                                                                                                                                                                                                 |
-| Rust changes do not appear                               | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                                                                                                                                                                                                           |
-| Kubernetes info says the config could not be read        | The panel shows `config_path`/`config_error`. Check `<config-base>/<profile>/colima.yaml`; the config base follows Colima's precedence (existing `COLIMA_HOME`, existing `~/.colima`, `$XDG_CONFIG_HOME/colima`, then `~/.colima`).                                                                                            |
-| Kubernetes details are Unknown or the switch is disabled | Unknown saved state can mean a missing/unreadable/malformed profile config. The switch is intentionally disabled while running, busy, or when status is unavailable, and for runtimes other than docker/containerd (`incus`). Stop the profile and re-check status before changing it.                                         |
-| `kubectl is not installed` warning                       | The panel checks `PATH` for an executable `kubectl` only. Install it (for example `brew install kubectl`), then reload the panel; the app never runs `kubectl` for this check.                                                                                                                                                 |
+| Symptom                                                  | Check                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App window is not visible after `pnpm tauri dev`         | Expected after the first launch unless **Open window at launch** is on (default off); use the menu-bar tray → **Open App** or enable it in **Preferences**. A fresh first run always shows the window.                                                                                                   |
+| Launch at login does not take effect                     | Check **Preferences** → **Launch at login** and the macOS login items; autostart uses a `LaunchAgent` and needs a built `.app`.                                                                                                                                                                          |
+| No notification after an operation                       | Notifications only appear when **Background notifications** is on and the operation finishes while the window is hidden or minimized. Check **Preferences** and **System Settings → Notifications → Colima Manager**; there is no in-app permission prompt.                                              |
+| Refresh interval is rejected or reset to 10              | The valid range is 5–300 seconds. `update_preferences` returns `Refresh interval must be between 5 and 300 seconds.` for invalid input; an invalid value already stored in `settings.json` normalizes to 10 on load. Check the message under the interval control.                                       |
+| Reset reports launch-at-login failure                    | The persisted preferences were reset before launch at login is disabled, so the dialog shows the warning and already reflects the reset defaults. Check **Preferences** → **Launch at login** and the macOS login items, then retry.                                                                     |
+| `colima` not found when launched from Finder/app bundle  | Confirm `COLIMA_PATH` points to the executable, or ensure the login shell's `PATH` includes it. The backend calls `fix_path_env::fix()`.                                                                                                                                                                 |
+| Vite fails with "Port 1420 is already in use"            | Free the port or stop the other dev server; the port is strict by design.                                                                                                                                                                                                                                |
+| `pnpm lint:check` cannot create a `pnpm dlx` cache       | Run the local ESLint/Prettier binaries shown above, or fix cache permissions/network access.                                                                                                                                                                                                             |
+| Frontend says Tauri invoke is unavailable                | You are running `pnpm dev` in a browser; use `pnpm tauri dev`.                                                                                                                                                                                                                                           |
+| Rust changes do not appear                               | Restart `pnpm tauri dev`; Vite intentionally ignores `src-tauri/**`.                                                                                                                                                                                                                                     |
+| Kubernetes info says the config could not be read        | The panel shows `config_path`/`config_error`. Check `<config-base>/<profile>/colima.yaml`; the config base follows Colima's precedence (existing `COLIMA_HOME`, existing `~/.colima`, `$XDG_CONFIG_HOME/colima`, then `~/.colima`).                                                                      |
+| Kubernetes details are Unknown or the switch is disabled | Unknown saved state can mean a missing/unreadable/malformed profile config. The switch is intentionally disabled while running, busy, or when status is unavailable, and for runtimes other than docker/containerd (`incus`). Stop the profile and re-check status before changing it.                   |
+| `kubectl is not installed` warning                       | The panel checks `PATH` for an executable `kubectl` only. Install it (for example `brew install kubectl`), then reload the panel; the app never runs `kubectl` for this check.                                                                                                                           |
 | `Check for updates` fails or offers no version           | It reads the published GitHub `releases/latest/download/latest.json`; drafts are not served there, and the manifest must name a newer version with a valid updater minisign signature. Check network access, that the release is published, and the inline error. There is no background or timer check. |
-| `pnpm release:macos` reports a missing ruleset           | The one-time bootstrap is pending at this snapshot: apply `scripts/release-branch-ruleset.json` to `release` and verify `/rules/branches/release`. Do not weaken or bypass the ruleset.                                                                                                                                     |
-| Release signing preflight fails                          | It checks only the updater minisign key: `TAURI_SIGNING_PRIVATE_KEY` or a non-empty, readable `~/.tauri/colima-manager.key`. No Apple environment variable or certificate is required. Never print or commit the key.                                                                                                         |
+| `pnpm release:macos` reports a missing ruleset           | The one-time bootstrap is pending at this snapshot: apply `scripts/release-branch-ruleset.json` to `release` and verify `/rules/branches/release`. Do not weaken or bypass the ruleset.                                                                                                                  |
+| Release signing preflight fails                          | It checks only the updater minisign key: `TAURI_SIGNING_PRIVATE_KEY` or a non-empty, readable `~/.tauri/colima-manager.key`. No Apple environment variable or certificate is required. Never print or commit the key.                                                                                    |
 
 ## Documentation upkeep
 

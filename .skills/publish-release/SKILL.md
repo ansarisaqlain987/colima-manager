@@ -75,6 +75,8 @@ bypass this ruleset.
   - No Apple Developer ID identity, signing certificate, Apple ID, App Store
     Connect API key, or notarization credentials are required. Do not run
     Apple signing or notarization tools for this workflow.
+  - The script strips inherited `APPLE_*` variables from the Tauri build
+    environment so ambient local signing settings are ignored.
 - The `.app` and DMG are unsigned or use Tauri's default ad-hoc signature; no
   Apple Developer ID signing or notarization is performed. Gatekeeper may warn
   or block the first direct launch. Users may need right-click Open, approval
@@ -148,7 +150,7 @@ in sync through normal PRs.
    `.sig` exist and are non-empty (optionally inspecting `codesign` only as a
    non-fatal diagnostic); stages safe asset names; generates `latest.json`;
    rechecks state; then runs `gh release create ... --draft --target <full
-   HEAD SHA>`. It never publishes.
+HEAD SHA>`. It never publishes.
 
 5. **Review the draft.** Check `isDraft:true`, the tag targets the full HEAD
    SHA, and the assets are present:

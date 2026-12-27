@@ -30,6 +30,7 @@ import {
   resolveAppVersion,
   resolveReleaseTarget,
   serializeLatestJson,
+  withoutAppleSigningEnvironment,
 } from './release-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -73,6 +74,8 @@ Updater signing environment (not Apple code signing):
 
 Distribution warning:
   - ${UNSIGNED_RELEASE_WARNING}
+  - Inherited APPLE_* build variables are removed before the Tauri build, so
+    the app and DMG remain unsigned (or Tauri's default ad-hoc).
 
 The script prints only whether the updater key is present; it never prints its
 value. No Apple signing or notarization credentials are used.`;
@@ -328,7 +331,10 @@ function checkUpdaterSigningPreflight() {
 
   return {
     updaterKey: preflight.updaterKey,
-    buildEnv: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: preflight.updaterKey.key },
+    buildEnv: {
+      ...withoutAppleSigningEnvironment(process.env),
+      TAURI_SIGNING_PRIVATE_KEY: preflight.updaterKey.key,
+    },
   };
 }
 

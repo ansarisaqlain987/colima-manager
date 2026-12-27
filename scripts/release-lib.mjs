@@ -432,6 +432,10 @@ export function evaluateReleaseRulesetGate({ rules = [], rulesets = [] }) {
   return { ok: problems.length === 0, problems };
 }
 
+export function withoutAppleSigningEnvironment(env = {}) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('APPLE_')));
+}
+
 export function evaluateUpdaterSigningPreflight({ env = {}, homeDir, inspectDefaultKey } = {}) {
   const updaterKey = updaterSigningKeySetting(env, homeDir);
   const problems = [];

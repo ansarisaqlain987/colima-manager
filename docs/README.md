@@ -114,7 +114,7 @@ belongs, and what to run after making a change.
   the app in System Settings, or clear the quarantine attribute with `xattr`.
   There is no CI release workflow and no auto publish. At this snapshot the
   ruleset is not applied yet (post-merge bootstrap pending).
-- Rust (61), Vitest (125), and Node release-guard (36) tests, including a shared
+- Rust (61), Vitest (125), and Node release-guard (37) tests, including a shared
   Rust↔TypeScript status fixture, run through `pnpm verify`. See
   [development.md](development.md#testing).
 

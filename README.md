@@ -105,9 +105,9 @@ Use `pnpm` for all commands in this repository.
   TestFlight, or Apple-hosted distribution. Releases are manual and local-only,
   and `release` is the only branch that may create a package (`main` can never
   be used, and `origin/main` may be at a different SHA). Release-related
-  changes (release tooling/docs, version and changelog updates) belong on
-  `release` only; do not change them in PRs to `main`, so main→release PRs
-  merge app changes without conflicts. The script creates a draft only.
+  changes (release tooling/docs, version and changelog updates) may be present
+  on both branches and kept in sync through normal PRs. The script creates a
+  draft only.
   The macOS `.app` and DMG are unsigned or use Tauri's default ad-hoc
   signature, so Apple Developer ID signing and notarization are not required.
   Gatekeeper may warn or block the first direct launch; users may need to

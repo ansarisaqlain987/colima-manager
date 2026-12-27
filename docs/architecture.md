@@ -9,12 +9,12 @@ it whenever a command, data flow, lifecycle rule, or security boundary changes.
 
 Colima Manager has four layers:
 
-| Layer           | Location                                      | Responsibility                                                                                      |
-| --------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| React UI        | `src/` (webview)                              | Render status, collect clicks, call Tauri commands and the updater/process JS plugin APIs.          |
-| Rust host       | `src-tauri/src/`                              | Tauri setup and plugins, tray menu, window lifecycle, CLI invocation, status parsing, updater host. |
-| Colima CLI      | external `colima` executable                  | Owns the VM and container runtime; the Rust host only invokes it as a child process.                |
-| GitHub Releases | external `latest.json` + minisign-signed `.app.tar.gz` | Public updater manifest and minisign-signed archive, read only after the user clicks **Check for updates**.  |
+| Layer           | Location                                               | Responsibility                                                                                              |
+| --------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| React UI        | `src/` (webview)                                       | Render status, collect clicks, call Tauri commands and the updater/process JS plugin APIs.                  |
+| Rust host       | `src-tauri/src/`                                       | Tauri setup and plugins, tray menu, window lifecycle, CLI invocation, status parsing, updater host.         |
+| Colima CLI      | external `colima` executable                           | Owns the VM and container runtime; the Rust host only invokes it as a child process.                        |
+| GitHub Releases | external `latest.json` + minisign-signed `.app.tar.gz` | Public updater manifest and minisign-signed archive, read only after the user clicks **Check for updates**. |
 
 There is no custom HTTP API, database, or remote service. The only remote read
 is the public GitHub Releases updater manifest and minisign-signed archive, fetched by
@@ -893,7 +893,8 @@ App Store, TestFlight, or Apple-hosted distribution.
   (duplicate detection resolves releases and tags to commit SHAs, not commit
   messages). It checks only the updater minisign signing key
   (`TAURI_SIGNING_PRIVATE_KEY`, default `~/.tauri/colima-manager.key`) without
-  printing its value; no Apple signing credentials or certificates are required.
+  printing its value; no Apple signing credentials or certificates are required,
+  and inherited `APPLE_*` variables are stripped from the Tauri build environment.
 - The script runs `pnpm build:macos`. The `.app` and DMG are unsigned or use
   Tauri's default ad-hoc signature; no Apple Developer ID signing or
   notarization is required or performed. Gatekeeper may warn or block the
@@ -909,7 +910,7 @@ App Store, TestFlight, or Apple-hosted distribution.
   `darwin-<arch>` and `darwin-<arch>-app`. It never publishes, deletes,
   overwrites, force-pushes, or moves tags.
 - `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
-  history, signed commits, no bypass actors) and the 36 Node tests
+  history, signed commits, no bypass actors) and the 37 Node tests
   (`pnpm test:release`) make up the guard tooling. `pnpm verify` includes those
   tests.
 - **Bootstrap is pending at this snapshot.** The ruleset has not been applied

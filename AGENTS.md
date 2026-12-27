@@ -115,7 +115,8 @@ use it as source material for tracked documentation.
   Tauri default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`,
   then creates a **draft** release only; never publish automatically,
   force-push, overwrite, or delete a release. No Apple Developer ID signing or
-  notarization is required or performed. Gatekeeper may warn or block the
+  notarization is required or performed, and inherited `APPLE_*` variables
+  are stripped from the build environment. Gatekeeper may warn or block the
   first direct launch; users may need to right-click Open, approve the app in
   System Settings, or clear the quarantine attribute with `xattr`. At this
   snapshot the ruleset is not applied yet (`release` is unprotected): apply
@@ -190,7 +191,7 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   fixtures.
 - `scripts/release-macos.mjs` — local release entry point (`pnpm release:macos`
   and `--dry-run`); `scripts/release-lib.mjs` — pure release guard and artifact
-  helpers; `scripts/release-lib.node-test.mjs` — 36 Node release tests;
+  helpers; `scripts/release-lib.node-test.mjs` — 37 Node release tests;
   `scripts/release-branch-ruleset.json` — release-branch ruleset template.
 - `CHANGELOG.md` — release notes source keyed by app version.
 - `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
@@ -320,7 +321,7 @@ The full command reference and post-change matrix are in
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
 - **Tests:** Vitest/RTL tests cover the frontend, Rust unit tests cover the
-  CLI/state logic, and 36 Node tests cover the release-guard library.
+  CLI/state logic, and 37 Node tests cover the release-guard library.
   `pnpm test`, `cargo test`, `pnpm test:release`, and `pnpm verify` run them.
   Add tests with logic changes and keep them in `pnpm verify`.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
@@ -460,10 +461,10 @@ The full command reference and post-change matrix are in
 
 Custom OpenCode skills live under `.skills/`. Load them with `skill` tool when their trigger condition is met.
 
-| Skill                              | Trigger                                                              | Key behavior                                                                                                                                                                                                        |
-| ---------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.skills/code-commit/`             | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks.               |
-| `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                                             |
-| `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                                    |
-| `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                                      |
+| Skill                              | Trigger                                                              | Key behavior                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.skills/code-commit/`             | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks.                                                                                                                                        |
+| `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                                                                                                                                                                      |
+| `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                                                                                                                                                             |
+| `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                                                                                                                                                               |
 | `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Releases locally from the guarded `release` branch (never `main`; `origin/main` may differ); release-related changes may live on both branches; uses GitHub Releases only; creates a draft only, never publishes without separate explicit confirmation, and verifies the ruleset, version/changelog, updater signing, and duplicate-by-SHA. |
