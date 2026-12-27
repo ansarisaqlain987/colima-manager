@@ -115,6 +115,7 @@ the guard workflow exists and has produced a check on `main`.
 
    `force=false` makes GitHub reject anything that is not a fast-forward. If it
    is rejected, stop and inspect; never use `force=true`.
+
 3. Apply the guarded ruleset from the repository template:
 
    ```bash
@@ -177,7 +178,7 @@ branch SHAs via `gh`; it never fetches).
    `.sig` exist and are non-empty (optionally inspecting `codesign` only as a
    non-fatal diagnostic); stages safe asset names; generates `latest.json`;
    rechecks state; then runs `gh release create ... --draft --target <full HEAD
-   SHA>`. It never publishes.
+SHA>`. It never publishes.
 
 5. **Review the draft.** Check `isDraft:true`, the tag targets the full HEAD
    SHA, and the assets are present:
