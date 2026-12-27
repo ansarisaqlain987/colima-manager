@@ -103,11 +103,13 @@ Use `pnpm` for all commands in this repository.
   repository.
 - GitHub Releases is the only distribution channel: there is no App Store,
   TestFlight, or Apple-hosted distribution. Releases are manual and local-only,
-  and `release` is the only branch that may create a package (`main` can never
-  be used, and `origin/main` may be at a different SHA). Release-related
-  changes (release tooling/docs, version and changelog updates) may be present
-  on both branches and kept in sync through normal PRs. The script creates a
-  draft only.
+  and `release` is the only branch that may create a package. `release` must
+  exactly mirror `main` (same commit SHA): every change lands on `main` first,
+  including release tooling/docs and version/changelog updates, and is promoted
+  to `release` only through that exact mirror (never a release-only commit).
+  A push to `main` supplies the required `release-promotion-source` GitHub
+  Actions check, and the active release-branch ruleset requires it. The script
+  creates a draft only.
   The macOS `.app` and DMG are unsigned or use Tauri's default ad-hoc
   signature, so Apple Developer ID signing and notarization are not required.
   Gatekeeper may warn or block the first direct launch; users may need to

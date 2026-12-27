@@ -68,7 +68,7 @@ Run these from the repository root unless a command says otherwise.
 | `pnpm build`                   | `tsc && vite build` → `dist/`                                             | After frontend/TS changes                      |
 | `pnpm test`                    | Run the Vitest suite once                                                 | After frontend logic changes                   |
 | `pnpm test:watch`              | Run Vitest in watch mode                                                  | While writing frontend tests                   |
-| `pnpm test:release`            | Run the Node release-guard tests (37 tests)                               | After changing `scripts/release-*.mjs`         |
+| `pnpm test:release`            | Run the Node release-guard tests (39 tests)                               | After changing `scripts/release-*.mjs`         |
 | `pnpm preview`                 | Preview the built Vite output                                             | Quick check of the web build only              |
 | `pnpm tauri build`             | Build/package the desktop app                                             | Release-style local check                      |
 | `pnpm build:macos`             | `pnpm tauri build --bundles app dmg` (plus updater archive/signature)     | Build the macOS `.app` and DMG locally         |
@@ -109,7 +109,7 @@ baseline before handing off.
 | `package.json`, `Cargo.toml`, lockfiles, dependencies  | Install/build checks relevant to the ecosystem, then the full baseline                                                                                                                                                                                                                                                           | Commit the corresponding lockfile. Avoid mixing unrelated dependency changes.             |
 | Scripts, lint config, `tsconfig`, Vite config          | The affected check plus the full baseline                                                                                                                                                                                                                                                                                        | Update this file and `AGENTS.md` when commands/conventions change.                        |
 | CI workflow or `Dockerfile`                            | The same command CI runs: `docker build --pull -t colima-manager-ci .`                                                                                                                                                                                                                                                           | Requires Docker. Tauri CI is manual-only while the self-hosted runner is unavailable.     |
-| Release scripts or ruleset                             | `pnpm test:release`; after bootstrap and the updater key exist, `pnpm release:macos --dry-run`                                                                                                                                                                                                                                   | Guards fail closed until the ruleset is applied; package only from `release`.             |
+| Release scripts, promotion guard, or ruleset           | `pnpm test:release`; after bootstrap and the updater key exist, `pnpm release:macos --dry-run`                                                                                                                                                                                                                                   | Guards fail closed until the main-only check and ruleset pass; package only from exact-mirror `release`. |
 | Docs only                                              | Re-read the links and claims; run Prettier on changed Markdown and check relative links/anchors                                                                                                                                                                                                                                  | No build needed, but verify commands/paths you mention still exist.                       |
 
 ### Full baseline (frontend + Rust + release)
@@ -169,7 +169,7 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 At this snapshot:
 
 - The suites contain 61 Rust tests, 125 Vitest tests (99 in
-  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 37 Node
+  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 39 Node
   release-guard tests in `scripts/release-lib.node-test.mjs`.
 - Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
   `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
@@ -219,12 +219,13 @@ At this snapshot:
 - Node release tests in `scripts/release-lib.node-test.mjs` use `node --test`
   and cover SemVer precedence and version agreement, changelog section
   extraction, architecture/asset naming, `latest.json` generation, version
-  ordering, release-source checks, the release-ruleset gate (every template
-  protection, active enforcement, and empty bypass
-  actors), updater signing preflight and key lookup, the release-plan warning,
-  secret redaction, duplicate-release detection by commit SHA (published
-  releases, drafts, and all repository tags at HEAD), and the ruleset
-  template. Run `pnpm test:release`.
+  ordering, exact-mirror release-source checks, the promotion-check/ruleset
+  gate (latest GitHub Actions check from integration id 15368; every template
+  protection, active enforcement, and empty bypass actors), updater signing
+  preflight and key lookup, the release-plan warning, secret redaction,
+  duplicate-release detection by commit SHA (published releases, drafts, and
+  all repository tags at HEAD), the ruleset template, and the main-push-only
+  guard workflow. Run `pnpm test:release`.
 - `src/fixtures/colima-status.json` is the shared status contract fixture; the
   Rust serialization test and the TypeScript key test both read it.
   `src/fixtures/colima-list.json` is the captured `colima list --json` fixture
@@ -408,10 +409,15 @@ toggle, preview, and read-only info with injected configs.
 
 Releases are manual, local macOS releases distributed through GitHub Releases
 only; there is no App Store, TestFlight, or Apple-hosted distribution. There is
-no CI release workflow (`.github/workflows/release-macos.yml` was removed) and
-no release-promotion check workflow. Release-related changes (release tooling,
-docs/skills, version and changelog updates) may be present on both branches and
-kept in sync through normal PRs.
+no CI release workflow (`.github/workflows/release-macos.yml` was removed). The
+only release-related workflow is
+`.github/workflows/release-promotion-guard.yml`: it runs only on pushes to
+`main` with `permissions: contents: read`, no secrets, and no build/publish
+steps; its job/check is named `release-promotion-source` and fails unless the
+ref is `refs/heads/main`. `release` must be an exact fast-forward mirror of
+`main` (same commit SHA): all changes, including release tooling, docs/skills,
+and version/changelog updates, land on `main` first and are promoted to
+`release` through that exact mirror, never as release-only commits.
 
 - `pnpm build:macos` is `pnpm tauri build --bundles app dmg`. With
   `bundle.createUpdaterArtifacts: true` it produces the `.app`, DMG,
@@ -425,12 +431,14 @@ kept in sync through normal PRs.
   (`scripts/release-macos.mjs`, with pure guards/helpers in
   `scripts/release-lib.mjs`). It requires macOS, Node 24, authenticated `gh`,
   `CI` unset, a clean checkout on `release`, and local HEAD ==
-  `origin/release`. `release` is the only branch that may create a package;
-  never build from `main`, and `origin/main` may be at a different SHA. It
-  also requires every protection in
+  `origin/main` == `origin/release`. `release` is the only branch that may
+  create a package; never build from `main`, and never add a release-only
+  commit. It also requires the successful latest `release-promotion-source`
+  check from GitHub Actions (integration id 15368) on HEAD and every protection in
   `scripts/release-branch-ruleset.json` on the effective `release` rules
-  (deletion, non-fast-forward, linear history and signed commits), plus an
-  active source ruleset with no bypass actors, the three version files
+  (deletion, non-fast-forward, linear history, signed commits, and the
+  required check), plus an active source ruleset with no bypass actors, the
+  three version files
   agreeing on a version greater than the
   highest published release, a non-empty `CHANGELOG.md` section for that
   version, and the updater minisign key
@@ -455,10 +463,13 @@ kept in sync through normal PRs.
   in System Settings, or clear the quarantine attribute with `xattr`. The
   script does not automate any Gatekeeper bypass or Apple step.
 - **Pending post-merge bootstrap:** at this snapshot the release ruleset has
-  not been applied and `release` is unprotected. Apply
+  not been applied and `release` is unprotected. After the tooling merges to
+  `main`, wait for the successful `release-promotion-source` check on the
+  merge commit, fast-forward `release` to that same SHA while it is still
+  unprotected (`force=false`), then apply
   `scripts/release-branch-ruleset.json` to `release` and verify
   `gh api repos/ansarisaqlain987/colima-manager/rules/branches/release`. The
-  script fails closed until the ruleset is active. Exact commands are in
+  script fails closed until the check and ruleset are active. Exact commands are in
   [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
 - **Distribution and signing:** GitHub Releases is the only distribution
   channel. Local builds and the DMG are unsigned or Tauri default ad-hoc; no
@@ -495,7 +506,7 @@ kept in sync through normal PRs.
 | Kubernetes details are Unknown or the switch is disabled | Unknown saved state can mean a missing/unreadable/malformed profile config. The switch is intentionally disabled while running, busy, or when status is unavailable, and for runtimes other than docker/containerd (`incus`). Stop the profile and re-check status before changing it.                   |
 | `kubectl is not installed` warning                       | The panel checks `PATH` for an executable `kubectl` only. Install it (for example `brew install kubectl`), then reload the panel; the app never runs `kubectl` for this check.                                                                                                                           |
 | `Check for updates` fails or offers no version           | It reads the published GitHub `releases/latest/download/latest.json`; drafts are not served there, and the manifest must name a newer version with a valid updater minisign signature. Check network access, that the release is published, and the inline error. There is no background or timer check. |
-| `pnpm release:macos` reports a missing ruleset           | The one-time bootstrap is pending at this snapshot: apply `scripts/release-branch-ruleset.json` to `release` and verify `/rules/branches/release`. Do not weaken or bypass the ruleset.                                                                                                                  |
+| `pnpm release:macos` reports a missing ruleset or promotion check | The one-time bootstrap is pending at this snapshot: after merge, wait for the successful `release-promotion-source` check on `main`, fast-forward `release` to that same SHA, apply `scripts/release-branch-ruleset.json`, and verify `/rules/branches/release`. Do not weaken or bypass the check or ruleset. |
 | Release signing preflight fails                          | It checks only the updater minisign key: `TAURI_SIGNING_PRIVATE_KEY` or a non-empty, readable `~/.tauri/colima-manager.key`. No Apple environment variable or certificate is required. Never print or commit the key.                                                                                    |
 
 ## Documentation upkeep

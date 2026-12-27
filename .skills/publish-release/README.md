@@ -10,10 +10,12 @@ right-click Open, approve the app in System Settings, or clear the quarantine
 attribute with `xattr`.
 
 Releases are manual and local; there is no CI release build. The entry point is
-`pnpm release:macos` from a clean `release` checkout. `main` is never a
-packaging branch, and `release` may be at a different SHA. Release-related
-changes (release tooling, docs/skills, version and changelog updates) may be
-present on both branches and kept in sync through normal PRs.
+`pnpm release:macos` from a clean `release` checkout that exactly mirrors
+`main` (same commit SHA). Every change, including release tooling, docs/skills,
+and version and changelog updates, must land on `main` first; `main` is never a
+packaging branch, and release-only commits are forbidden. The main-push-only
+`release-promotion-source` check plus the active release-branch ruleset gate
+promotion.
 
 ## File Structure
 
@@ -34,10 +36,11 @@ present on both branches and kept in sync through normal PRs.
 ## What It Does
 
 1. Verifies macOS, Node 24, `gh` authentication, `CI` unset, a clean worktree on
-   `release`, and local HEAD == `origin/release` (never `main`; `origin/main`
-   may differ).
-2. Requires the active release-branch ruleset.
-   `scripts/release-branch-ruleset.json` is the ruleset template.
+   `release`, and local HEAD == `origin/main` == `origin/release`.
+2. Requires the active release-branch ruleset and a successful latest
+   `release-promotion-source` check from GitHub Actions (integration id 15368)
+   on HEAD. `scripts/release-branch-ruleset.json` is the ruleset template and
+   requires that check.
 3. Confirms `package.json`, `src-tauri/Cargo.toml`, and
    `src-tauri/tauri.conf.json` agree, the version is greater than the highest
    published release, and `CHANGELOG.md` has a non-empty section for it.
@@ -65,16 +68,18 @@ present on both branches and kept in sync through normal PRs.
 ## Pending bootstrap
 
 At this snapshot the release ruleset has not been applied yet and `release` is
-currently unprotected. Apply `scripts/release-branch-ruleset.json` and verify
-the `/rules/branches/release` endpoint. The exact commands and safeguards are
-in `SKILL.md`.
+currently unprotected. After this tooling merges to `main`, wait for the
+successful `release-promotion-source` check on that merge commit, fast-forward
+`release` to that same SHA while it is unprotected, then apply
+`scripts/release-branch-ruleset.json` and verify the `/rules/branches/release`
+endpoint. The exact commands and safeguards are in `SKILL.md`.
 
 ## Safety
 
 - A draft request is not permission to publish. Publishing needs explicit
   wording from the user.
-- Never bypass the release ruleset, force-push, move or delete a tag,
-  delete/overwrite a release, or upload with `--clobber`.
+- Never bypass the promotion check or release ruleset, force-push, move or
+  delete a tag, delete/overwrite a release, or upload with `--clobber`.
 - Never print or commit the updater private key. GitHub Releases is the only
   distribution channel; the app and DMG are unsigned or Tauri default ad-hoc,
   with no Apple Developer ID signing or notarization. Gatekeeper may warn on

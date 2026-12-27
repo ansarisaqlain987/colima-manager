@@ -17,10 +17,11 @@ versioned heading such as `## [0.2.0] - 2026-12-26`.
   unsigned (or Tauri default ad-hoc) macOS app/DMG artifacts and
   minisign-signed updater artifacts, generates `latest.json`, and creates a
   draft GitHub release for manual review.
-- Release-branch-only packaging: `release` is the only branch that may build a
-  package. `main` may be at a different SHA and is never a packaging branch;
-  release-related changes may be present on both branches and no main-only
-  promotion check is required.
+- Exact-mirror release promotion: `release` is the only packaging branch and
+  must match `main`'s commit SHA. A main-push-only
+  `release-promotion-source` GitHub Actions check and an active release-branch
+  ruleset requiring it (integration id 15368, no bypass actors) gate promotion;
+  all release-related changes land on `main` first.
 
 ### Changed
 

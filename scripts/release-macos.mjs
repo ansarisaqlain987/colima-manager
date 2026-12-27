@@ -7,12 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
+  GITHUB_ACTIONS_INTEGRATION_ID,
+  MAIN_BRANCH,
+  PROMOTION_CHECK_NAME,
   RELEASE_BRANCH,
   REPOSITORY,
   REQUIRED_RELEASE_RULE_TYPES,
   UNSIGNED_RELEASE_WARNING,
   buildLatestJson,
-  evaluateReleaseRulesetGate,
+  evaluatePromotionGate,
   evaluateReleaseSource,
   evaluateUpdaterSigningPreflight,
   evaluateVersionOrder,
@@ -57,10 +60,12 @@ Options:
 
 Required state:
   - macOS, CI unset, clean worktree, current branch exactly "release"
-    (main is never a release source)
-  - HEAD == origin/release; origin/main may be at a different SHA
+    (main is never a packaging branch)
+  - HEAD == origin/main == origin/release (an exact fast-forward mirror)
   - active release-branch ruleset with all template protections, active
-    enforcement, and no bypass actors
+    enforcement, and no bypass actors, requiring "${PROMOTION_CHECK_NAME}" from
+    GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}), and a
+    successful check run on HEAD
   - package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json agree on a
     version greater than the highest published release
   - a non-empty CHANGELOG.md section for that version
@@ -221,6 +226,14 @@ function fetchRulesetDetails(rules) {
   });
 }
 
+function listCheckRuns(sha) {
+  const pages = ghApiJson(apiPath(`commits/${sha}/check-runs?per_page=100`), {
+    paginate: true,
+    slurp: true,
+  });
+  return flattenSlurpedPages(pages, 'check_runs');
+}
+
 function listReleases() {
   const pages = ghApiJson(apiPath('releases?per_page=100'), { paginate: true, slurp: true });
   return flattenSlurpedPages(pages);
@@ -259,6 +272,7 @@ function resolveCommitish(ref) {
 }
 
 async function runRemoteGuards({ gitState, repository, version }) {
+  const mainSha = getBranchHeadSha(MAIN_BRANCH);
   const releaseSha = getBranchHeadSha(RELEASE_BRANCH);
   const source = evaluateReleaseSource({
     ciSet: ciIsSet(),
@@ -266,13 +280,15 @@ async function runRemoteGuards({ gitState, repository, version }) {
     worktreeStatus: gitState.worktreeStatus,
     repository,
     headSha: gitState.headSha,
+    mainSha,
     releaseSha,
   });
   if (!source.ok) return { ok: false, problems: source.problems, source };
 
   const rules = listBranchRules();
   const rulesets = fetchRulesetDetails(rules);
-  const gate = evaluateReleaseRulesetGate({ rules, rulesets });
+  const checkRuns = listCheckRuns(gitState.headSha);
+  const gate = evaluatePromotionGate({ headSha: gitState.headSha, rules, rulesets, checkRuns });
   const releases = listReleases();
   const tags = listTags();
   const versionOrder = evaluateVersionOrder({ version, releases });
@@ -544,6 +560,7 @@ async function main(options) {
     worktreeStatus: gitState.worktreeStatus,
     repository: REPOSITORY,
     headSha: gitState.headSha,
+    mainSha: gitState.headSha,
     releaseSha: gitState.headSha,
   });
   if (!localSource.ok) block(localSource.problems);

@@ -872,21 +872,27 @@ notification permission command or notification plugin JS API.
 ## Release and distribution
 
 Releases are manual and local; there is no CI release workflow
-(`.github/workflows/release-macos.yml` was removed) and no release-promotion
-check workflow. GitHub Releases is the only distribution channel; there is no
-App Store, TestFlight, or Apple-hosted distribution.
+(`.github/workflows/release-macos.yml` was removed). The only release-related
+workflow is `.github/workflows/release-promotion-guard.yml`: it runs on `push`
+to `main` with `permissions: contents: read`, no secrets, and no build/publish
+steps. Its job/check is named `release-promotion-source` and fails unless the
+ref is `refs/heads/main`. It supplies the required status check for promoting a
+commit; it does not build a release. GitHub Releases is the only distribution
+channel; there is no App Store, TestFlight, or Apple-hosted distribution.
 
-- Only the `release` branch can be packaged or released; `main` is never a
-  packaging branch and the two SHAs may differ. Release-related changes
-  (release tooling, docs/skills, version and changelog updates) may be present
-  on both branches and kept in sync through normal PRs.
+- Only the `release` branch can be released, and it must be an exact
+  fast-forward mirror of `main` (same commit SHA). All changes land on `main`
+  first, including release tooling, docs/skills, and version/changelog updates;
+  never add release-only commits or rewrite history.
 - `pnpm release:macos --dry-run` runs read-only `gh api` guards and prints the
   plan. `pnpm release:macos` requires macOS, `CI` unset, a clean worktree on
-  `release`, local HEAD == `origin/release`, and the pinned repository. It
-  checks that the effective `release` branch rules include every template
-  protection (deletion, non-fast-forward, linear history and signed commits)
-  and that each source ruleset is actively enforced with empty bypass actors.
-  It also requires the three version files to
+  `release`, local HEAD == `origin/main` == `origin/release`, an active
+  `release` ruleset requiring `release-promotion-source` from GitHub Actions
+  (integration id 15368) with a successful latest check on HEAD, and the pinned
+  repository. The promotion gate checks that the effective branch rules include
+  every template protection (deletion, non-fast-forward, linear history, signed
+  commits, and the required check) and that each source ruleset is actively
+  enforced with empty bypass actors. It also requires the three version files to
   agree with a version greater than the highest published release, a non-empty
   `CHANGELOG.md` section for that version, no existing intended tag/release, and
   no published release, draft, or repository tag targeting the same commit SHA
@@ -909,13 +915,18 @@ App Store, TestFlight, or Apple-hosted distribution.
   contains `version`, `notes`, `pub_date`, and identical entries for
   `darwin-<arch>` and `darwin-<arch>-app`. It never publishes, deletes,
   overwrites, force-pushes, or moves tags.
-- `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
-  history, signed commits, no bypass actors) and the 37 Node tests
+- `.github/workflows/release-promotion-guard.yml`,
+  `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
+  history, signed commits, the required `release-promotion-source` check from
+  integration id 15368, no bypass actors), and the 39 Node tests
   (`pnpm test:release`) make up the guard tooling. `pnpm verify` includes those
   tests.
 - **Bootstrap is pending at this snapshot.** The ruleset has not been applied
-  yet and `release` is currently unprotected. Apply
-  `scripts/release-branch-ruleset.json` to `release` and verify
+  yet and `release` is currently unprotected. After the feature merges to
+  `main`: wait for the successful `release-promotion-source` check on that
+  merge commit, fast-forward `release` while it is still unprotected
+  (`force=false`), then apply `scripts/release-branch-ruleset.json` to
+  `release` and verify
   `GET /repos/ansarisaqlain987/colima-manager/rules/branches/release`. The
   release script fails closed until this is done. The step-by-step commands
   live in [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).

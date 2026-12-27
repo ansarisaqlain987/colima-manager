@@ -7,6 +7,7 @@
 ```text
 .
 ├── .github/workflows/
+│   ├── release-promotion-guard.yml  # Main-push-only release-promotion-source check
 │   └── tauri-build.yaml             # Manual-only Docker build verification (runner unavailable)
 ├── .husky/pre-commit          # Pre-commit hooks
 ├── .skills/                   # Repository agent skills (commit, PR, review, review fix, release)
@@ -91,7 +92,7 @@
 | `src/test/setup.ts`, `src/fixtures/`                    | DOM matcher setup; captured status/list contract fixtures.                                                                                                                                                                                                                                                                                                             |
 | `src/App.css`                                           | All component styles and light/dark colour rules.                                                                                                                                                                                                                                                                                                                      |
 | `public/favicon.svg`                                    | Product favicon referenced by `index.html`.                                                                                                                                                                                                                                                                                                                            |
-| `scripts/`                                              | `release-macos.mjs` local release entry (`--dry-run`), `release-lib.mjs` pure guard/artifact helpers, `release-lib.node-test.mjs` (37 Node tests), and `release-branch-ruleset.json` ruleset template.                                                                                                                                                                 |
+| `scripts/`                                              | `release-macos.mjs` local release entry (`--dry-run`), `release-lib.mjs` pure guard/artifact helpers, `release-lib.node-test.mjs` (39 Node tests), and `release-branch-ruleset.json` ruleset template.                                                                                                                                                                 |
 | `src-tauri/src/main.rs`                                 | Native entry: `fix_path_env::fix()`, then calls the library. Keep it a tiny bootstrap.                                                                                                                                                                                                                                                                                 |
 | `src-tauri/src/cli.rs`                                  | Pure Colima helpers: status/profile parsing (status carries optional `kubernetes`; the list parser tolerates the field), path inspection, start/stop/lifecycle argument validation and builders, delete-confirmation validation, and option DTOs.                                                                                                                      |
 | `src-tauri/src/kubernetes.rs`                           | Read-only Kubernetes helpers: Colima config-base precedence, `colima.yaml` parsing, context/kubeconfig resolution, kubectl PATH lookup, profile-list enrichment, and `KubernetesInfo`.                                                                                                                                                                                 |
@@ -109,7 +110,7 @@
 | `tsconfig*.json`                                        | TypeScript project settings; `strict` and unused checks are on.                                                                                                                                                                                                                                                                                                        |
 | `eslint.config.js`, `.prettierrc`, `.lintstagedrc.json` | Lint/format configuration and staged-file tasks.                                                                                                                                                                                                                                                                                                                       |
 | `.husky/pre-commit`                                     | Runs lint-staged, then `pnpm verify` (the same pipeline as the Dockerfile/CI).                                                                                                                                                                                                                                                                                         |
-| `.github/workflows/`                                    | Manual-only Docker verification (no CI release or release-promotion build).                                                                                                                                                                                                                                                                                            |
+| `.github/workflows/`                                    | Manual-only Docker verification plus the main-push `release-promotion-source` guard (no CI release build).                                                                                                                                                                                                                                                              |
 | `Dockerfile`                                            | Container recipe used by CI for the full verification pipeline.                                                                                                                                                                                                                                                                                                        |
 | `.skills/`                                              | Local skill definitions for commit, PR, review, review-fix, and release workflows.                                                                                                                                                                                                                                                                                     |
 | `docs/`                                                 | Tracked architecture, structure, development, and agent documentation.                                                                                                                                                                                                                                                                                                 |
@@ -149,7 +150,7 @@ mix a refactor with a behaviour change unless the task needs it.
 | A JS dependency                           | `package.json` + `pnpm-lock.yaml` (`pnpm add …`)                                                    | checks in [development.md](development.md)                                    |
 | A script/tool/check                       | `package.json` scripts or the relevant config file                                                  | [development.md](development.md) and `AGENTS.md` if agents are affected       |
 | CI verification automation                | `.github/workflows/tauri-build.yaml` (and `Dockerfile` for the verification image)                  | [development.md](development.md)                                              |
-| Local release tooling                     | `scripts/release-*.mjs`, `scripts/release-branch-ruleset.json`, and `package.json` scripts          | Node tests and [development.md](development.md)                               |
+| Local release tooling                     | `scripts/release-*.mjs`, `scripts/release-branch-ruleset.json`, `.github/workflows/release-promotion-guard.yml`, and `package.json` scripts | Node tests and [development.md](development.md) |
 | Updater configuration                     | `src-tauri/tauri.conf.json` (`plugins.updater`, `createUpdaterArtifacts`) and the window capability | [architecture.md](architecture.md)                                            |
 | Repository skill/workflow rules           | `.skills/<skill-name>/`                                                                             | `AGENTS.md` if setup/commands change                                          |
 | Tracked developer documentation           | `docs/`                                                                                             | —                                                                             |
@@ -197,12 +198,13 @@ mix a refactor with a behaviour change unless the task needs it.
 - Keep release tooling split the same way: pure guards/helpers in
   `scripts/release-lib.mjs`, orchestration in `scripts/release-macos.mjs`, and
   tests in `scripts/release-lib.node-test.mjs`; keep
-  `scripts/release-branch-ruleset.json` aligned with the release ruleset.
-  Releases only run from `release` (never `main`; `origin/main` may differ),
-  are draft-only, and never publish automatically. Release-related changes
-  (tooling, docs/skills, version/changelog) may be present on both branches and
-  kept in sync through normal PRs. GitHub Releases is the only distribution
-  channel:
+  `scripts/release-branch-ruleset.json` aligned with the release ruleset, and
+  keep `.github/workflows/release-promotion-guard.yml` main-push-only with its
+  `release-promotion-source` job/check name. Releases only run from `release`
+  at the same SHA as `main` (never `main`; never release-only commits), are
+  draft-only, and never publish automatically. Release-related changes
+  (tooling, docs/skills, version/changelog) land on `main` first and promote
+  through the exact mirror. GitHub Releases is the only distribution channel:
   local app/DMG builds are unsigned or Tauri default ad-hoc (no Apple
   Developer ID signing/notarization), and Gatekeeper may warn on first launch.
   The ruleset bootstrap is still pending at this snapshot; do not weaken or

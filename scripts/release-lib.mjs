@@ -3,6 +3,8 @@ import path from 'node:path';
 export const REPOSITORY = 'ansarisaqlain987/colima-manager';
 export const RELEASE_BRANCH = 'release';
 export const MAIN_BRANCH = 'main';
+export const PROMOTION_CHECK_NAME = 'release-promotion-source';
+export const GITHUB_ACTIONS_INTEGRATION_ID = 15368;
 export const RELEASE_ASSET_PREFIX = 'Colima.Manager';
 export const TAURI_ARCHES = Object.freeze(['aarch64', 'x86_64']);
 export const UNSIGNED_RELEASE_WARNING =
@@ -16,6 +18,7 @@ export const REQUIRED_RELEASE_RULE_TYPES = Object.freeze([
   'non_fast_forward',
   'required_linear_history',
   'required_signatures',
+  'required_status_checks',
 ]);
 
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -298,6 +301,7 @@ export function evaluateReleaseSource({
   worktreeStatus,
   repository,
   headSha,
+  mainSha,
   releaseSha,
   expectedRepository = REPOSITORY,
   expectedBranch = RELEASE_BRANCH,
@@ -311,8 +315,8 @@ export function evaluateReleaseSource({
   }
   if (branch !== expectedBranch) {
     problems.push(
-      `Current branch is ${JSON.stringify(branch ?? '')}; releases may only run from "${expectedBranch}", not main. ` +
-        `Switch to the clean ${expectedBranch} branch checked out at origin/${expectedBranch}.`,
+      `Current branch is ${JSON.stringify(branch ?? '')}; releases may only run from "${expectedBranch}". ` +
+        `Switch to the clean ${expectedBranch} branch that exactly mirrors main.`,
     );
   }
   if (typeof worktreeStatus !== 'string' || worktreeStatus.trim() !== '') {
@@ -325,19 +329,36 @@ export function evaluateReleaseSource({
   }
 
   if (!isFullCommitSha(headSha)) problems.push('Could not determine the full local HEAD commit SHA.');
+  if (!isFullCommitSha(mainSha)) problems.push('Could not determine the origin/main HEAD commit SHA.');
   if (!isFullCommitSha(releaseSha)) problems.push(`Could not determine the origin/${expectedBranch} HEAD commit SHA.`);
 
-  if ([headSha, releaseSha].every(isFullCommitSha) && headSha !== releaseSha) {
-    problems.push(
-      `Local HEAD (${headSha}) is not origin/${expectedBranch} (${releaseSha}). ` +
-        `Check out the ${expectedBranch} branch at the exact remote commit.`,
-    );
+  if ([headSha, mainSha, releaseSha].every(isFullCommitSha)) {
+    if (releaseSha !== mainSha) {
+      problems.push(
+        `origin/${expectedBranch} (${releaseSha}) is not origin/main (${mainSha}). ` +
+          `${expectedBranch} must be an exact fast-forward mirror of main: promote the commit via main first, ` +
+          `then fast-forward ${expectedBranch} to that same commit.`,
+      );
+    }
+    if (headSha !== mainSha) {
+      problems.push(
+        `Local HEAD (${headSha}) is not origin/main (${mainSha}). Promote this commit to main first, ` +
+          `then fast-forward ${expectedBranch} to main's commit.`,
+      );
+    }
+    if (headSha !== releaseSha) {
+      problems.push(
+        `Local HEAD (${headSha}) is not origin/${expectedBranch} (${releaseSha}). ` +
+          `Check out the ${expectedBranch} branch at the exact remote commit (the same SHA as main).`,
+      );
+    }
   }
 
   return { ok: problems.length === 0, problems };
 }
 
-export function evaluateReleaseRulesetGate({ rules = [], rulesets = [] }) {
+export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rulesets = [] }) {
+  if (!isFullCommitSha(headSha)) throw new TypeError('evaluatePromotionGate requires a full commit SHA.');
   const problems = [];
   const effectiveRules = (Array.isArray(rules) ? rules : []).filter(
     (rule) => rule && typeof rule === 'object',
@@ -348,11 +369,39 @@ export function evaluateReleaseRulesetGate({ rules = [], rulesets = [] }) {
   const ruleTypes = new Set(effectiveRules.map((rule) => rule.type));
 
   for (const type of REQUIRED_RELEASE_RULE_TYPES) {
-    if (ruleTypes.has(type)) continue;
+    if (type === 'required_status_checks' || ruleTypes.has(type)) continue;
     problems.push(
       `The ${RELEASE_BRANCH} branch rules are missing the "${type}" protection required by ` +
         'scripts/release-branch-ruleset.json. Apply the complete ruleset template instead of a partial one.',
     );
+  }
+
+  const requiredEntries = [];
+  for (const rule of effectiveRules) {
+    if (rule.type !== 'required_status_checks') continue;
+    const entries = rule.parameters?.required_status_checks;
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (entry?.context === PROMOTION_CHECK_NAME) requiredEntries.push(entry);
+    }
+  }
+
+  if (!ruleTypes.has('required_status_checks') || requiredEntries.length === 0) {
+    problems.push(
+      `The ${RELEASE_BRANCH} branch is not yet protected by a ruleset that requires the ` +
+        `"${PROMOTION_CHECK_NAME}" check. Finish the release-branch bootstrap first: push the commit to main so ` +
+        "the Release Promotion Guard runs, fast-forward release to main's SHA, then apply the Release Branch " +
+        `Ruleset requiring "${PROMOTION_CHECK_NAME}" from GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}).`,
+    );
+  }
+
+  for (const entry of requiredEntries) {
+    if (entry.integration_id !== GITHUB_ACTIONS_INTEGRATION_ID) {
+      problems.push(
+        `The "${PROMOTION_CHECK_NAME}" required check uses integration_id ${JSON.stringify(entry.integration_id)}; ` +
+          `expected ${GITHUB_ACTIONS_INTEGRATION_ID} (GitHub Actions). Fix the ruleset so only GitHub Actions can satisfy the check.`,
+      );
+    }
   }
 
   const rulesByRulesetId = new Map();
@@ -429,7 +478,31 @@ export function evaluateReleaseRulesetGate({ rules = [], rulesets = [] }) {
     }
   }
 
-  return { ok: problems.length === 0, problems };
+  const actionRuns = (Array.isArray(checkRuns) ? checkRuns : [])
+    .filter(
+      (run) =>
+        run?.name === PROMOTION_CHECK_NAME &&
+        run?.head_sha === headSha &&
+        run?.app?.id === GITHUB_ACTIONS_INTEGRATION_ID,
+    )
+    .sort((left, right) => Number(right.id ?? 0) - Number(left.id ?? 0));
+  const latestCheckRun = actionRuns[0] ?? null;
+
+  if (!latestCheckRun) {
+    problems.push(
+      `No "${PROMOTION_CHECK_NAME}" check run from GitHub Actions was found for ${headSha}. ` +
+        'Push this exact commit to main and wait for the Release Promotion Guard workflow to succeed; ' +
+        'if it was just pushed, the bootstrap/check may still be pending.',
+    );
+  } else if (latestCheckRun.status !== 'completed' || latestCheckRun.conclusion !== 'success') {
+    problems.push(
+      `The latest "${PROMOTION_CHECK_NAME}" check run for ${headSha} is ` +
+        `${latestCheckRun.status ?? 'unknown'}${latestCheckRun.conclusion ? `/${latestCheckRun.conclusion}` : ''}, ` +
+        'not completed/success. Wait for it to pass or fix the guard before releasing.',
+    );
+  }
+
+  return { ok: problems.length === 0, problems, latestCheckRun };
 }
 
 export function withoutAppleSigningEnvironment(env = {}) {
@@ -478,7 +551,7 @@ export function formatReleasePlan({
   return [
     'Colima Manager release preflight',
     `  repository:   ${repository}`,
-    `  source:       ${releaseBranch} at ${headSha} (clean; equals origin/${releaseBranch}; origin/main may differ)`,
+    `  source:       ${releaseBranch} at ${headSha} (clean; equals origin/${releaseBranch} and origin/main)`,
     `  version:      ${version} (package.json, Cargo.toml and tauri.conf.json agree)`,
     latestPublished === null
       ? '  published:    no published release yet'
@@ -486,7 +559,8 @@ export function formatReleasePlan({
     `  tag:          ${version}`,
     `  arch:         ${nodeArch} -> ${arch}`,
     `  notes:        CHANGELOG.md [${version}] (${notes.length} characters)`,
-    '  ruleset:      active release-branch protections verified (no bypass actors)',
+    `  promotion:    ${PROMOTION_CHECK_NAME} from GitHub Actions succeeded on HEAD`,
+    '  ruleset:      active release-branch protections verified, including the required check; no bypass actors',
     '  distribution: GitHub Releases only; no App Store, TestFlight, or Apple-hosted distribution',
     '  app signing:  unsigned or Tauri default ad-hoc; no Apple Developer ID or notarization',
     `  updater key:  ${

@@ -98,13 +98,17 @@ belongs, and what to run after making a change.
   start-failure guidance.
 - **Releases are manual, local macOS releases** from the `release` branch only,
   distributed through GitHub Releases only. There is no App Store, TestFlight,
-  or Apple-hosted distribution. `main` is never a packaging branch, and
-  `origin/main` may be at a different SHA from `release`. Release-related
-  changes (release tooling, docs/skills, version and changelog updates) may be
-  present on both branches and kept in sync through normal PRs.
-  `pnpm release:macos` requires the active release-branch ruleset, agreeing
-  versions plus a newer version and
-  matching `CHANGELOG.md` notes, the updater minisign key
+  or Apple-hosted distribution. `release` is an exact fast-forward mirror of
+  `main` (same commit SHA); every change lands on `main` first, including
+  release tooling, docs/skills, and version/changelog updates. `main` is never
+  a packaging branch, and release-only commits are forbidden. There is no CI
+  release workflow; `.github/workflows/release-promotion-guard.yml` runs only
+  on pushes to `main` and supplies the required `release-promotion-source`
+  check. `pnpm release:macos` requires the successful latest
+  `release-promotion-source` check from GitHub Actions (integration id 15368)
+  on HEAD and the active release-branch ruleset (every template protection,
+  active enforcement, empty bypass actors), agreeing versions plus a newer
+  version and matching `CHANGELOG.md` notes, the updater minisign key
   (`TAURI_SIGNING_PRIVATE_KEY`, default `~/.tauri/colima-manager.key`), and no
   existing release, draft, or repository tag at the same commit SHA. It builds
   the unsigned (or Tauri default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`,
@@ -112,9 +116,10 @@ belongs, and what to run after making a change.
   signing or notarization is required or performed. Gatekeeper may warn or
   block the first direct launch; users may need to right-click Open, approve
   the app in System Settings, or clear the quarantine attribute with `xattr`.
-  There is no CI release workflow and no auto publish. At this snapshot the
-  ruleset is not applied yet (post-merge bootstrap pending).
-- Rust (61), Vitest (125), and Node release-guard (37) tests, including a shared
+  There is no auto publish. At this snapshot the ruleset is not applied yet
+  (post-merge bootstrap pending): after merge, wait for the guard check on
+  `main`, fast-forward `release` to that SHA, then apply and verify the ruleset.
+- Rust (61), Vitest (125), and Node release-guard (39) tests, including a shared
   Rust↔TypeScript status fixture, run through `pnpm verify`. See
   [development.md](development.md#testing).
 
