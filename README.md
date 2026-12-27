@@ -52,11 +52,10 @@ macOS releases are built and drafted locally from the `release` branch with
 - [Colima](https://github.com/abiosoft/colima#installation) (required for the app to manage a VM)
 - `kubectl` on `PATH` (optional, for managing Kubernetes clusters from the Mac; the app only checks that it exists)
 - Docker (optional, for the containerized CI checks)
-- For signed local releases only: [GitHub CLI](https://cli.github.com/)
-  authenticated with `gh`, an Apple Developer ID Application identity with
-  notarization credentials, and the updater signing key (never committed). See
-  [docs/development.md](docs/development.md#release-and-build-output); these
-  credentials are not currently configured.
+- For local releases only: [GitHub CLI](https://cli.github.com/)
+  authenticated with `gh` and the updater minisign signing key (never
+  committed). No Apple Developer ID or notarization credentials are required.
+  See [docs/development.md](docs/development.md#release-and-build-output).
 
 ### Install
 
@@ -76,7 +75,7 @@ Use `pnpm` for all commands in this repository.
 - `pnpm tauri build` — Package the desktop app
 - `pnpm build:macos` — Build the macOS `.app` and DMG (plus updater archive/signature)
 - `pnpm release:macos --dry-run` — Run release guards and print the plan without building or writing
-- `pnpm release:macos` — Build/verify signed artifacts and create a **draft** release from `release`
+- `pnpm release:macos` — Build unsigned (or ad-hoc) macOS artifacts and create a **draft** release from `release`
 - `pnpm lint:check` — Check lint and formatting
 - `pnpm lint:fix` — Fix lint and formatting issues
 - See [docs/development.md](docs/development.md) for the full command reference and the checks to run after each type of change.
@@ -98,14 +97,23 @@ Use `pnpm` for all commands in this repository.
   enabled in **Preferences**; macOS System Settings manages notification
   permission. The Preferences dialog also shows the
   `<app_config_dir>/settings.json` path.
-- App updates use the Tauri updater with a signed GitHub `latest.json` manifest.
-  The updater public key is embedded in `tauri.conf.json`; the private key is
-  local at `~/.tauri/colima-manager.key` and is not in the repository.
-- Releases are manual and local-only. `release` must exactly mirror `main` and
-  the script creates a draft only. At this snapshot the release ruleset has not
-  been applied yet (post-merge bootstrap is pending) and Apple
-  signing/notarization credentials are not configured; no signed release build
-  has been run.
+- App updates use the Tauri updater with a minisign-signed GitHub `latest.json`
+  manifest. The updater public key is embedded in `tauri.conf.json`; the
+  private key is local at `~/.tauri/colima-manager.key` and is not in the
+  repository.
+- GitHub Releases is the only distribution channel: there is no App Store,
+  TestFlight, or Apple-hosted distribution. Releases are manual and local-only,
+  and `release` is the only branch that may create a package (`main` can never
+  be used, and `origin/main` may be at a different SHA). Release-related
+  changes (release tooling/docs, version and changelog updates) belong on
+  `release` only; do not change them in PRs to `main`, so main→release PRs
+  merge app changes without conflicts. The script creates a draft only.
+  The macOS `.app` and DMG are unsigned or use Tauri's default ad-hoc
+  signature, so Apple Developer ID signing and notarization are not required.
+  Gatekeeper may warn or block the first direct launch; users may need to
+  right-click Open, approve the app in System Settings, or clear the
+  quarantine attribute with `xattr`. At this snapshot the release ruleset has
+  not been applied yet (post-merge bootstrap is pending).
 
 ## Where to Look First
 

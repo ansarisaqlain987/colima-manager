@@ -1,12 +1,19 @@
 # Publish Release Skill
 
 Creates a **draft** GitHub Release for Colima Manager from a locally built,
-signed, and notarized macOS artifact, using GitHub CLI (`gh`). Publishing the
-draft requires a separate, explicit confirmation.
+unsigned (or Tauri default ad-hoc) macOS artifact, using GitHub CLI (`gh`).
+Publishing the draft requires a separate, explicit confirmation. GitHub
+Releases is the only distribution channel; there is no App Store, TestFlight,
+or Apple-hosted distribution. No Apple Developer ID signing or notarization is
+used. Gatekeeper may warn or block the first direct launch; users may need to
+right-click Open, approve the app in System Settings, or clear the quarantine
+attribute with `xattr`.
 
 Releases are manual and local; there is no CI release build. The entry point is
-`pnpm release:macos` from a clean `release` checkout that exactly mirrors
-`main` (same commit SHA). Every change must land on `main` first.
+`pnpm release:macos` from a clean `release` checkout. `main` is never a
+packaging branch, and `release` may be at a different SHA. Release-related
+changes (release tooling, docs/skills, version and changelog updates) may be
+present on both branches and kept in sync through normal PRs.
 
 ## File Structure
 
@@ -20,33 +27,34 @@ Releases are manual and local; there is no CI release build. The entry point is
 
 - The user explicitly says "create release", "draft release", or "publish
   release".
-- The user asks to prepare a local signed macOS release for a version.
+- The user asks to prepare a local macOS release for a version.
 - Even when the user says "publish", always start with a draft and ask before
   making it public.
 
 ## What It Does
 
 1. Verifies macOS, Node 24, `gh` authentication, `CI` unset, a clean worktree on
-   `release`, and local HEAD == `origin/main` == `origin/release`.
-2. Requires the active release-branch ruleset and a successful
-   `release-promotion-source` check from GitHub Actions (integration id 15368)
-   on HEAD. `scripts/release-branch-ruleset.json` is the ruleset template.
+   `release`, and local HEAD == `origin/release` (never `main`; `origin/main`
+   may differ).
+2. Requires the active release-branch ruleset.
+   `scripts/release-branch-ruleset.json` is the ruleset template.
 3. Confirms `package.json`, `src-tauri/Cargo.toml`, and
    `src-tauri/tauri.conf.json` agree, the version is greater than the highest
    published release, and `CHANGELOG.md` has a non-empty section for it.
 4. Refuses duplicate releases by commit SHA across published releases, drafts,
    and tags. An existing release, draft, or tag targeting the same commit
    blocks the run; nothing is deleted or overwritten.
-5. Checks, without printing values, the Apple Developer ID/notarization
-   environment and the updater signing key
+5. Checks, without printing values, only the updater minisign signing key
    (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
-   `~/.tauri/colima-manager.key`).
+   `~/.tauri/colima-manager.key`). No Apple Developer ID or notarization
+   credentials are used.
 6. `pnpm release:macos --dry-run` runs the read-only guards and prints the plan;
    it does not build, tag, stage, or write to GitHub.
-7. The full run builds with `pnpm build:macos`, verifies
-   `codesign`/`stapler`/`spctl`, stages the `.app.tar.gz` + `.sig`, DMG,
-   `latest.json`, and notes under ignored `.release-artifacts/`, rechecks
-   state, and creates a **draft** release with
+7. The full run builds with `pnpm build:macos`, validates that the app bundle,
+   DMG, updater archive, and `.sig` exist and are non-empty (optionally
+   inspecting `codesign` only as a non-fatal diagnostic), stages the
+   `.app.tar.gz` + `.sig`, DMG, `latest.json`, and notes under ignored
+   `.release-artifacts/`, rechecks state, and creates a **draft** release with
    `gh release create ... --draft --target <full HEAD SHA>`.
 8. Verifies from the release API that the new release is still a draft, targets
    HEAD, and has the expected non-empty assets, then reports its URL and
@@ -57,20 +65,19 @@ Releases are manual and local; there is no CI release build. The entry point is
 ## Pending bootstrap
 
 At this snapshot the release ruleset has not been applied yet and `release` is
-currently unprotected. After the tooling merges to `main`, wait for the
-successful `release-promotion-source` check, fast-forward `release` to that
-same SHA while it is unprotected, then apply
-`scripts/release-branch-ruleset.json` and verify the
-`/rules/branches/release` endpoint. The exact commands and safeguards are in
-`SKILL.md`.
+currently unprotected. Apply `scripts/release-branch-ruleset.json` and verify
+the `/rules/branches/release` endpoint. The exact commands and safeguards are
+in `SKILL.md`.
 
 ## Safety
 
 - A draft request is not permission to publish. Publishing needs explicit
   wording from the user.
-- Never bypass the promotion check or ruleset, force-push, move or delete a
-  tag, delete/overwrite a release, or upload with `--clobber`.
-- Never print or commit the updater private key or Apple credentials, and
-  never upload unsigned artifacts.
+- Never bypass the release ruleset, force-push, move or delete a tag,
+  delete/overwrite a release, or upload with `--clobber`.
+- Never print or commit the updater private key. GitHub Releases is the only
+  distribution channel; the app and DMG are unsigned or Tauri default ad-hoc,
+  with no Apple Developer ID signing or notarization. Gatekeeper may warn on
+  first launch; never automate a bypass.
 - Report failures with the exact command error. After a partial
   `gh release create`, inspect the draft rather than retrying blindly.

@@ -7,23 +7,20 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
-  GITHUB_ACTIONS_INTEGRATION_ID,
-  MAIN_BRANCH,
-  PROMOTION_CHECK_NAME,
   RELEASE_BRANCH,
   REPOSITORY,
   REQUIRED_RELEASE_RULE_TYPES,
-  appleApiKeyFileCandidates,
-  buildDmgNotarizationCommand,
+  UNSIGNED_RELEASE_WARNING,
   buildLatestJson,
-  evaluatePromotionGate,
+  evaluateReleaseRulesetGate,
   evaluateReleaseSource,
-  evaluateSigningEnv,
+  evaluateUpdaterSigningPreflight,
   evaluateVersionOrder,
   extractChangelogNotes,
   extractPackageVersion,
   extractTauriVersion,
   flattenSlurpedPages,
+  formatReleasePlan,
   inspectReleaseConflicts,
   isFullCommitSha,
   nodeArchToTauriArch,
@@ -33,7 +30,6 @@ import {
   resolveAppVersion,
   resolveReleaseTarget,
   serializeLatestJson,
-  updaterSigningKeySetting,
 } from './release-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,9 +44,11 @@ const BUNDLE_ROOT = path.join(ROOT, 'src-tauri', 'target', 'release', 'bundle');
 
 const USAGE = `Usage: pnpm release:macos [--dry-run]
 
-Build a signed, notarized macOS release locally and create a DRAFT GitHub
-release. This script never publishes. It also never tags with force, overwrites
-an asset, or edits/deletes an existing release.
+Build an unsigned (or Tauri default ad-hoc) macOS release locally and create a
+DRAFT GitHub release. GitHub Releases is the only distribution channel; there
+is no App Store, TestFlight, or Apple-hosted distribution. This script never
+publishes. It also never tags with force, overwrites an asset, or
+edits/deletes an existing release.
 
 Options:
   --dry-run    Run all guards and print the release plan; do not build or write.
@@ -58,23 +56,26 @@ Options:
 
 Required state:
   - macOS, CI unset, clean worktree, current branch exactly "release"
-  - HEAD == origin/main == origin/release (an exact fast-forward mirror)
-  - active release-branch ruleset with all template protections, no bypass actors,
-    requiring "release-promotion-source" from GitHub Actions (integration_id
-    ${GITHUB_ACTIONS_INTEGRATION_ID}), and a successful check run on HEAD
+    (main is never a release source)
+  - HEAD == origin/release; origin/main may be at a different SHA
+  - active release-branch ruleset with all template protections, active
+    enforcement, and no bypass actors
   - package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json agree on a
     version greater than the highest published release
   - a non-empty CHANGELOG.md section for that version
   - a new tag/release, no release already targeting HEAD (including drafts), and
     no repository tag pointing at HEAD
 
-Signing environment:
+Updater signing environment (not Apple code signing):
   - TAURI_SIGNING_PRIVATE_KEY (defaults to $HOME/.tauri/colima-manager.key)
-  - APPLE_SIGNING_IDENTITY
-  - APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
-    or APPLE_API_KEY, APPLE_API_ISSUER (and APPLE_API_KEY_PATH if needed)
+    This Tauri minisign key signs the updater archive and latest.json. It is
+    unrelated to Apple code signing or notarization.
 
-The script prints only whether secrets are present; it never prints their values.`;
+Distribution warning:
+  - ${UNSIGNED_RELEASE_WARNING}
+
+The script prints only whether the updater key is present; it never prints its
+value. No Apple signing or notarization credentials are used.`;
 
 function block(problems) {
   const list = (Array.isArray(problems) ? problems : [problems]).filter(Boolean).map(String);
@@ -217,14 +218,6 @@ function fetchRulesetDetails(rules) {
   });
 }
 
-function listCheckRuns(sha) {
-  const pages = ghApiJson(apiPath(`commits/${sha}/check-runs?per_page=100`), {
-    paginate: true,
-    slurp: true,
-  });
-  return flattenSlurpedPages(pages, 'check_runs');
-}
-
 function listReleases() {
   const pages = ghApiJson(apiPath('releases?per_page=100'), { paginate: true, slurp: true });
   return flattenSlurpedPages(pages);
@@ -263,7 +256,6 @@ function resolveCommitish(ref) {
 }
 
 async function runRemoteGuards({ gitState, repository, version }) {
-  const mainSha = getBranchHeadSha(MAIN_BRANCH);
   const releaseSha = getBranchHeadSha(RELEASE_BRANCH);
   const source = evaluateReleaseSource({
     ciSet: ciIsSet(),
@@ -271,15 +263,13 @@ async function runRemoteGuards({ gitState, repository, version }) {
     worktreeStatus: gitState.worktreeStatus,
     repository,
     headSha: gitState.headSha,
-    mainSha,
     releaseSha,
   });
   if (!source.ok) return { ok: false, problems: source.problems, source };
 
   const rules = listBranchRules();
   const rulesets = fetchRulesetDetails(rules);
-  const checkRuns = listCheckRuns(gitState.headSha);
-  const gate = evaluatePromotionGate({ headSha: gitState.headSha, rules, rulesets, checkRuns });
+  const gate = evaluateReleaseRulesetGate({ rules, rulesets });
   const releases = listReleases();
   const tags = listTags();
   const versionOrder = evaluateVersionOrder({ version, releases });
@@ -316,118 +306,45 @@ function isNonEmptyFile(filePath) {
   return Boolean(stat?.isFile() && stat.size > 0);
 }
 
-function checkSigningPreflight() {
-  const signing = evaluateSigningEnv(process.env);
-  const problems = [...signing.problems];
-  const updaterKey = updaterSigningKeySetting(process.env, os.homedir());
-
-  if (updaterKey.source === 'default') {
-    const stat = statFile(updaterKey.key);
-    if (!stat?.isFile()) {
-      problems.push(
-        `The default updater signing key was not found at ${updaterKey.key}. Restore the existing passwordless ` +
-          'key from its secure backup, or set TAURI_SIGNING_PRIVATE_KEY (key content or path). Do not generate or ' +
-          'rotate the key silently: the updater public key in tauri.conf.json must continue to match existing installs.',
-      );
-    } else if (stat.size === 0) {
-      problems.push(`The default updater signing key at ${updaterKey.key} is empty.`);
-    } else {
-      try {
-        fs.accessSync(updaterKey.key, fs.constants.R_OK);
-      } catch (error) {
-        problems.push(`The default updater signing key at ${updaterKey.key} is not readable: ${error.message}`);
-      }
-    }
+function inspectDefaultUpdaterKey(keyPath) {
+  const stat = statFile(keyPath);
+  if (!stat?.isFile()) return { isFile: false };
+  if (stat.size === 0) return { isFile: true, size: 0, readError: null };
+  try {
+    fs.accessSync(keyPath, fs.constants.R_OK);
+    return { isFile: true, size: stat.size, readError: null };
+  } catch (error) {
+    return { isFile: true, size: stat.size, readError: error.message };
   }
-
-  let apiKeyPath = null;
-  if (signing.notarizationMethod === 'api-key') {
-    const explicitPath = process.env.APPLE_API_KEY_PATH?.trim();
-    if (explicitPath) {
-      apiKeyPath = path.resolve(ROOT, explicitPath);
-      if (!isNonEmptyFile(apiKeyPath)) {
-        problems.push(`APPLE_API_KEY_PATH does not point to a readable, non-empty .p8 file: ${apiKeyPath}`);
-      }
-    } else {
-      const candidates = appleApiKeyFileCandidates({
-        keyId: process.env.APPLE_API_KEY.trim(),
-        cwd: ROOT,
-        homeDir: os.homedir(),
-      });
-      apiKeyPath = candidates.find(isNonEmptyFile) ?? null;
-      if (!apiKeyPath) {
-        problems.push(
-          "APPLE_API_KEY_PATH is not set and no AuthKey_<key-id>.p8 file was found in Tauri's default " +
-            'private_keys directories. Set APPLE_API_KEY_PATH or install the key in one of those locations.',
-        );
-      }
-    }
-  }
-
-  let identityCheck = 'not needed';
-  const identity = process.env.APPLE_SIGNING_IDENTITY?.trim();
-  if (identity && identity !== '-') {
-    if (process.env.APPLE_CERTIFICATE && process.env.APPLE_CERTIFICATE_PASSWORD) {
-      identityCheck = 'certificate environment (Tauri will import it)';
-    } else {
-      const security = runCommand('security', ['find-identity', '-v', '-p', 'codesigning']);
-      if (!`${security.stdout}\n${security.stderr}`.includes(identity)) {
-        identityCheck = 'missing';
-        problems.push(
-          'APPLE_SIGNING_IDENTITY was not found among valid codesigning identities. Run ' +
-            '`security find-identity -v -p codesigning`, install the Developer ID Application certificate, ' +
-            'or correct the identity value.',
-        );
-      } else {
-        identityCheck = 'keychain match';
-      }
-    }
-  }
-
-  if (problems.length > 0) block(problems);
-
-  const buildEnv = { ...process.env, TAURI_SIGNING_PRIVATE_KEY: updaterKey.key };
-  if (apiKeyPath) buildEnv.APPLE_API_KEY_PATH = apiKeyPath;
-
-  return { ...signing, updaterKey, identityCheck, apiKeyPath, buildEnv };
 }
 
-function printPreflight({ gitState, repository, version, notes, arch, names, latestPublished, gate, signing }) {
-  const notarization =
-    signing.notarizationMethod === 'apple-id'
-      ? 'APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID'
-      : 'APPLE_API_KEY / APPLE_API_ISSUER';
-  const checkRun = gate.latestCheckRun;
+function checkUpdaterSigningPreflight() {
+  const preflight = evaluateUpdaterSigningPreflight({
+    env: process.env,
+    homeDir: os.homedir(),
+    inspectDefaultKey: inspectDefaultUpdaterKey,
+  });
+  if (!preflight.ok) block(preflight.problems);
 
-  console.log('Colima Manager release preflight');
-  console.log(`  repository:   ${repository}`);
-  console.log(
-    `  source:       ${RELEASE_BRANCH} at ${gitState.headSha} (clean; equals origin/main and origin/${RELEASE_BRANCH})`,
-  );
-  console.log(`  version:      ${version} (package.json, Cargo.toml and tauri.conf.json agree)`);
-  console.log(
-    latestPublished === null
-      ? '  published:    no published release yet'
-      : `  published:    ${latestPublished} (highest published version)`,
-  );
-  console.log(`  tag:          ${version}`);
-  console.log(`  arch:         ${process.arch} -> ${arch}`);
-  console.log(`  notes:        CHANGELOG.md [${version}] (${notes.length} characters)`);
-  console.log(
-    `  promotion:    ${PROMOTION_CHECK_NAME} = ${checkRun.status}/${checkRun.conclusion} on ${gitState.headSha}; ` +
-      `ruleset integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}`,
-  );
-  console.log(`  signing:      APPLE_SIGNING_IDENTITY ${signing.identityCheck}; notarization via ${notarization}`);
-  console.log(
-    `  updater key:  ${
-      signing.updaterKey.source === 'default'
-        ? `default passwordless key at ${signing.updaterKey.key}`
-        : 'TAURI_SIGNING_PRIVATE_KEY from environment'
-    } (contents not printed)`,
-  );
-  console.log('  policy:       draft only; no publish, no overwrite, no force');
-  console.log('  upload names:');
-  for (const name of Object.values(names)) console.log(`    - ${name}`);
+  return {
+    updaterKey: preflight.updaterKey,
+    buildEnv: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: preflight.updaterKey.key },
+  };
+}
+
+function printPreflight({ gitState, repository, version, notes, arch, names, latestPublished, updaterKey }) {
+  const lines = formatReleasePlan({
+    repository,
+    headSha: gitState.headSha,
+    version,
+    latestPublished,
+    nodeArch: process.arch,
+    arch,
+    notes,
+    updaterKey,
+    names,
+  });
+  for (const line of lines) console.log(line);
 }
 
 function listDirectory(directory) {
@@ -476,7 +393,7 @@ function locateBundleArtifacts({ productName, version, arch, buildStartedAt }) {
   const appPath = archivePath.slice(0, -'.tar.gz'.length);
   if (!isNonEmptyFile(archivePath)) throw new Error(`Updater archive ${archivePath} is missing or empty.`);
   if (!isNonEmptyFile(signaturePath)) throw new Error(`Updater signature ${signaturePath} is missing or empty.`);
-  if (!statFile(appPath)?.isDirectory()) throw new Error(`Signed app bundle ${appPath} is missing.`);
+  if (!statFile(appPath)?.isDirectory()) throw new Error(`App bundle ${appPath} is missing.`);
 
   const freshnessFloor = buildStartedAt - 5000;
   for (const [label, filePath] of [
@@ -502,89 +419,24 @@ function statSyncFileOrThrow(filePath) {
   return stat;
 }
 
-function verifySignedBundle({ appPath, dmgPath }) {
-  const problems = [];
-  const check = (label, command, args) => {
-    const result = spawnSync(command, args, {
-      cwd: ROOT,
-      env: process.env,
-      encoding: 'utf8',
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    if (result.error) {
-      problems.push(`${label} could not run: ${result.error.message}`);
-      return null;
-    }
-    if (result.status !== 0) {
-      const details = trimForDisplay(`${result.stderr ?? ''}\n${result.stdout ?? ''}`, 1200);
-      problems.push(`${label} failed${details ? `:\n${details}` : ''}`);
-      return null;
-    }
-    return result;
-  };
-
-  check('codesign verification of the app', 'codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath]);
-  const identity = check('codesign identity inspection of the app', 'codesign', ['-dv', '--verbose=4', appPath]);
-  if (identity) {
-    const output = `${identity.stderr ?? ''}\n${identity.stdout ?? ''}`;
-    if (!output.includes('Authority=Developer ID Application')) {
-      problems.push(
-        'codesign did not report a "Developer ID Application" authority for the app. ' +
-          'Refusing to upload an ad-hoc or non-distribution signature.',
-      );
-    }
-  }
-  check('notarization ticket validation of the app (xcrun stapler validate)', 'xcrun', [
-    'stapler',
-    'validate',
-    appPath,
-  ]);
-  check('Gatekeeper assessment of the app (spctl)', 'spctl', ['--assess', '--type', 'execute', '--verbose=4', appPath]);
-  check('codesign verification of the DMG', 'codesign', ['--verify', '--verbose=2', dmgPath]);
-  check('notarization ticket validation of the DMG (xcrun stapler validate)', 'xcrun', [
-    'stapler',
-    'validate',
-    dmgPath,
-  ]);
-  check('Gatekeeper assessment of the DMG (spctl)', 'spctl', [
-    '--assess',
-    '--type',
-    'open',
-    '--context',
-    'context:primary-signature',
-    '--verbose=4',
-    dmgPath,
-  ]);
-
-  if (problems.length > 0) block(problems);
-}
-
-function notarizeAndStapleDmg({ dmgPath, signing }) {
-  const request = buildDmgNotarizationCommand({
-    dmgPath,
-    notarizationMethod: signing.notarizationMethod,
+function reportBundleSignature(appPath) {
+  const probe = spawnSync('codesign', ['-dv', '--verbose=4', appPath], {
+    cwd: ROOT,
     env: process.env,
-    apiKeyPath: signing.apiKeyPath,
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
   });
-  const submitted = runCommand(request.command, request.args, { secrets: request.secrets });
-
-  let status = null;
-  try {
-    const parsed = JSON.parse(submitted.stdout);
-    if (typeof parsed?.status === 'string') status = parsed.status;
-  } catch {
-    // The explicit status check below fails closed when notarytool did not return JSON.
-  }
-  if (status !== 'Accepted') {
-    block([
-      `Apple notarization of the DMG did not report status "Accepted"` +
-        `${status ? ` (got ${JSON.stringify(status)})` : ' (unexpected notarytool output)'}. ` +
-        'Refusing to upload; inspect the notarytool result before retrying.',
-    ]);
+  if (probe.error || probe.status !== 0) {
+    console.log('  app code signature: unsigned or unreadable (allowed); Gatekeeper may warn on first launch.');
+    return;
   }
 
-  runCommand('xcrun', ['stapler', 'staple', dmgPath]);
-  console.log('  notarized and stapled: DMG');
+  const details = `${probe.stderr ?? ''}\n${probe.stdout ?? ''}`;
+  const kind = /Signature=adhoc/i.test(details) || /flags=.*adhoc/i.test(details) ? 'Tauri default ad-hoc' : 'present';
+  console.log(
+    `  app code signature: ${kind} (non-fatal; Apple Developer ID/notarization is not required; ` +
+      'Gatekeeper may warn on first launch).',
+  );
 }
 
 function stageAssets({ bundle, names, notes, version, arch }) {
@@ -686,7 +538,6 @@ async function main(options) {
     worktreeStatus: gitState.worktreeStatus,
     repository: REPOSITORY,
     headSha: gitState.headSha,
-    mainSha: gitState.headSha,
     releaseSha: gitState.headSha,
   });
   if (!localSource.ok) block(localSource.problems);
@@ -719,7 +570,7 @@ async function main(options) {
   const remote = await runRemoteGuards({ gitState, repository, version });
   if (!remote.ok) block(remote.problems);
 
-  const signing = checkSigningPreflight();
+  const updaterSigning = checkUpdaterSigningPreflight();
   printPreflight({
     gitState,
     repository,
@@ -728,8 +579,7 @@ async function main(options) {
     arch,
     names,
     latestPublished: remote.versionOrder.latestPublished,
-    gate: remote.gate,
-    signing,
+    updaterKey: updaterSigning.updaterKey,
   });
 
   if (options['dry-run']) {
@@ -737,13 +587,12 @@ async function main(options) {
     return;
   }
 
-  console.log('\nBuilding the signed, notarized app and DMG with pnpm build:macos ...');
+  console.log('\nBuilding the unsigned (or Tauri default ad-hoc) app and DMG with pnpm build:macos ...');
   const buildStartedAt = Date.now();
-  runCommand('pnpm', ['build:macos'], { env: signing.buildEnv, inherit: true });
+  runCommand('pnpm', ['build:macos'], { env: updaterSigning.buildEnv, inherit: true });
 
   const bundle = locateBundleArtifacts({ productName, version, arch, buildStartedAt });
-  notarizeAndStapleDmg({ dmgPath: bundle.dmgPath, signing });
-  verifySignedBundle(bundle);
+  reportBundleSignature(bundle.appPath);
   const staged = stageAssets({ bundle, names, notes, version, arch });
 
   console.log(`\nStaged upload assets in ${staged.stageDir}`);

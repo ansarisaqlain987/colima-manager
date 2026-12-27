@@ -3,16 +3,19 @@ import path from 'node:path';
 export const REPOSITORY = 'ansarisaqlain987/colima-manager';
 export const RELEASE_BRANCH = 'release';
 export const MAIN_BRANCH = 'main';
-export const PROMOTION_CHECK_NAME = 'release-promotion-source';
-export const GITHUB_ACTIONS_INTEGRATION_ID = 15368;
 export const RELEASE_ASSET_PREFIX = 'Colima.Manager';
 export const TAURI_ARCHES = Object.freeze(['aarch64', 'x86_64']);
+export const UNSIGNED_RELEASE_WARNING =
+  'These are unsigned GitHub Release builds: the app and DMG are unsigned or use ' +
+  "Tauri's default ad-hoc signature, with no Apple Developer ID certificate or notarization. " +
+  'Gatekeeper may warn or block the first direct launch; users may need to right-click Open, ' +
+  'approve the app in System Settings, or clear the quarantine attribute with xattr. ' +
+  'This tooling does not automate a Gatekeeper bypass or Apple signing/notarization.';
 export const REQUIRED_RELEASE_RULE_TYPES = Object.freeze([
   'deletion',
   'non_fast_forward',
   'required_linear_history',
   'required_signatures',
-  'required_status_checks',
 ]);
 
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -295,7 +298,6 @@ export function evaluateReleaseSource({
   worktreeStatus,
   repository,
   headSha,
-  mainSha,
   releaseSha,
   expectedRepository = REPOSITORY,
   expectedBranch = RELEASE_BRANCH,
@@ -309,8 +311,8 @@ export function evaluateReleaseSource({
   }
   if (branch !== expectedBranch) {
     problems.push(
-      `Current branch is ${JSON.stringify(branch ?? '')}; releases may only run from "${expectedBranch}". ` +
-        `Switch to the clean ${expectedBranch} branch that exactly mirrors main.`,
+      `Current branch is ${JSON.stringify(branch ?? '')}; releases may only run from "${expectedBranch}", not main. ` +
+        `Switch to the clean ${expectedBranch} branch checked out at origin/${expectedBranch}.`,
     );
   }
   if (typeof worktreeStatus !== 'string' || worktreeStatus.trim() !== '') {
@@ -323,36 +325,19 @@ export function evaluateReleaseSource({
   }
 
   if (!isFullCommitSha(headSha)) problems.push('Could not determine the full local HEAD commit SHA.');
-  if (!isFullCommitSha(mainSha)) problems.push('Could not determine the origin/main HEAD commit SHA.');
   if (!isFullCommitSha(releaseSha)) problems.push(`Could not determine the origin/${expectedBranch} HEAD commit SHA.`);
 
-  if ([headSha, mainSha, releaseSha].every(isFullCommitSha)) {
-    if (releaseSha !== mainSha) {
-      problems.push(
-        `origin/${expectedBranch} (${releaseSha}) is not origin/main (${mainSha}). ` +
-          `${expectedBranch} must be an exact fast-forward mirror of main: promote the commit via main first, ` +
-          `then fast-forward ${expectedBranch} to that same commit.`,
-      );
-    }
-    if (headSha !== mainSha) {
-      problems.push(
-        `Local HEAD (${headSha}) is not origin/main (${mainSha}). Promote this commit to main first, ` +
-          `then fast-forward ${expectedBranch} to main's commit.`,
-      );
-    }
-    if (headSha !== releaseSha) {
-      problems.push(
-        `Local HEAD (${headSha}) is not origin/${expectedBranch} (${releaseSha}). ` +
-          `Check out the ${expectedBranch} branch at the exact remote commit (the same SHA as main).`,
-      );
-    }
+  if ([headSha, releaseSha].every(isFullCommitSha) && headSha !== releaseSha) {
+    problems.push(
+      `Local HEAD (${headSha}) is not origin/${expectedBranch} (${releaseSha}). ` +
+        `Check out the ${expectedBranch} branch at the exact remote commit.`,
+    );
   }
 
   return { ok: problems.length === 0, problems };
 }
 
-export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rulesets = [] }) {
-  if (!isFullCommitSha(headSha)) throw new TypeError('evaluatePromotionGate requires a full commit SHA.');
+export function evaluateReleaseRulesetGate({ rules = [], rulesets = [] }) {
   const problems = [];
   const effectiveRules = (Array.isArray(rules) ? rules : []).filter(
     (rule) => rule && typeof rule === 'object',
@@ -363,39 +348,11 @@ export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rul
   const ruleTypes = new Set(effectiveRules.map((rule) => rule.type));
 
   for (const type of REQUIRED_RELEASE_RULE_TYPES) {
-    if (type === 'required_status_checks' || ruleTypes.has(type)) continue;
+    if (ruleTypes.has(type)) continue;
     problems.push(
       `The ${RELEASE_BRANCH} branch rules are missing the "${type}" protection required by ` +
         'scripts/release-branch-ruleset.json. Apply the complete ruleset template instead of a partial one.',
     );
-  }
-
-  const requiredEntries = [];
-  for (const rule of effectiveRules) {
-    if (rule.type !== 'required_status_checks') continue;
-    const entries = rule.parameters?.required_status_checks;
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      if (entry?.context === PROMOTION_CHECK_NAME) requiredEntries.push(entry);
-    }
-  }
-
-  if (!ruleTypes.has('required_status_checks') || requiredEntries.length === 0) {
-    problems.push(
-      `The ${RELEASE_BRANCH} branch is not yet protected by a ruleset that requires the ` +
-        `"${PROMOTION_CHECK_NAME}" check. Finish the release-branch bootstrap first: push the commit to main so ` +
-        "the Release Promotion Guard runs, fast-forward release to main's SHA, then apply the Release Branch " +
-        `Ruleset requiring "${PROMOTION_CHECK_NAME}" from GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}).`,
-    );
-  }
-
-  for (const entry of requiredEntries) {
-    if (entry.integration_id !== GITHUB_ACTIONS_INTEGRATION_ID) {
-      problems.push(
-        `The "${PROMOTION_CHECK_NAME}" required check uses integration_id ${JSON.stringify(entry.integration_id)}; ` +
-          `expected ${GITHUB_ACTIONS_INTEGRATION_ID} (GitHub Actions). Fix the ruleset so only GitHub Actions can satisfy the check.`,
-      );
-    }
   }
 
   const rulesByRulesetId = new Map();
@@ -472,131 +429,72 @@ export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rul
     }
   }
 
-  const actionRuns = (Array.isArray(checkRuns) ? checkRuns : [])
-    .filter(
-      (run) =>
-        run?.name === PROMOTION_CHECK_NAME &&
-        run?.head_sha === headSha &&
-        run?.app?.id === GITHUB_ACTIONS_INTEGRATION_ID,
-    )
-    .sort((left, right) => Number(right.id ?? 0) - Number(left.id ?? 0));
-  const latestCheckRun = actionRuns[0] ?? null;
-
-  if (!latestCheckRun) {
-    problems.push(
-      `No "${PROMOTION_CHECK_NAME}" check run from GitHub Actions was found for ${headSha}. ` +
-        'Push this exact commit to main and wait for the Release Promotion Guard workflow to succeed; ' +
-        'if it was just pushed, the bootstrap/check may still be pending.',
-    );
-  } else if (latestCheckRun.status !== 'completed' || latestCheckRun.conclusion !== 'success') {
-    problems.push(
-      `The latest "${PROMOTION_CHECK_NAME}" check run for ${headSha} is ` +
-        `${latestCheckRun.status ?? 'unknown'}${latestCheckRun.conclusion ? `/${latestCheckRun.conclusion}` : ''}, ` +
-        'not completed/success. Wait for it to pass or fix the guard before releasing.',
-    );
-  }
-
-  return { ok: problems.length === 0, problems, latestCheckRun };
+  return { ok: problems.length === 0, problems };
 }
 
-export function evaluateSigningEnv(env = {}) {
-  const has = (name) => typeof env[name] === 'string' && env[name].trim() !== '';
+export function evaluateUpdaterSigningPreflight({ env = {}, homeDir, inspectDefaultKey } = {}) {
+  const updaterKey = updaterSigningKeySetting(env, homeDir);
   const problems = [];
 
-  if (!has('APPLE_SIGNING_IDENTITY')) {
-    problems.push(
-      'APPLE_SIGNING_IDENTITY is not set. Install a Developer ID Application certificate in the login keychain ' +
-        'and export the identity name before building.',
-    );
-  } else if (env.APPLE_SIGNING_IDENTITY.trim() === '-') {
-    problems.push(
-      'APPLE_SIGNING_IDENTITY is "-" (ad-hoc signing); ad-hoc signatures cannot be notarized. Use a Developer ID Application identity.',
-    );
-  }
-
-  const appleIdComplete = ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID'].every(has);
-  const apiKeyComplete = ['APPLE_API_KEY', 'APPLE_API_ISSUER'].every(has);
-
-  if (!appleIdComplete && !apiKeyComplete) {
-    problems.push(
-      'Apple notarization credentials are incomplete. Set all of APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID, ' +
-        'or set APPLE_API_KEY and APPLE_API_ISSUER and make the AuthKey_<key-id>.p8 file available via ' +
-        "APPLE_API_KEY_PATH (or Tauri's default private_keys directories).",
-    );
-  }
-
-  return {
-    ok: problems.length === 0,
-    problems,
-    notarizationMethod: appleIdComplete ? 'apple-id' : apiKeyComplete ? 'api-key' : null,
-  };
-}
-
-export function buildDmgNotarizationCommand({ dmgPath, notarizationMethod, env = {}, apiKeyPath = null }) {
-  if (typeof dmgPath !== 'string' || dmgPath.trim() === '') {
-    throw new Error('A DMG path is required to build the notarization command.');
-  }
-  if (typeof notarizationMethod !== 'string' || notarizationMethod === '') {
-    throw new Error('No validated Apple notarization method was provided for the DMG.');
-  }
-
-  if (notarizationMethod === 'apple-id') {
-    const appleId = typeof env.APPLE_ID === 'string' ? env.APPLE_ID.trim() : '';
-    const password = typeof env.APPLE_PASSWORD === 'string' ? env.APPLE_PASSWORD : '';
-    const teamId = typeof env.APPLE_TEAM_ID === 'string' ? env.APPLE_TEAM_ID.trim() : '';
-    if (appleId === '' || password.trim() === '' || teamId === '') {
-      throw new Error('APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID are required for Apple ID notarization.');
-    }
-    return {
-      command: 'xcrun',
-      args: [
-        'notarytool',
-        'submit',
-        '--apple-id',
-        appleId,
-        '--password',
-        password,
-        '--team-id',
-        teamId,
-        '--wait',
-        '--output-format',
-        'json',
-        dmgPath,
-      ],
-      secrets: [appleId, password, teamId],
-    };
-  }
-
-  if (notarizationMethod === 'api-key') {
-    const keyId = typeof env.APPLE_API_KEY === 'string' ? env.APPLE_API_KEY.trim() : '';
-    const issuer = typeof env.APPLE_API_ISSUER === 'string' ? env.APPLE_API_ISSUER.trim() : '';
-    const keyPath = typeof apiKeyPath === 'string' ? apiKeyPath.trim() : '';
-    if (keyId === '' || issuer === '' || keyPath === '') {
-      throw new Error(
-        'APPLE_API_KEY, APPLE_API_ISSUER and a resolved APPLE_API_KEY_PATH are required for API key notarization.',
+  if (updaterKey.source === 'default') {
+    if (typeof inspectDefaultKey !== 'function') {
+      throw new TypeError(
+        'evaluateUpdaterSigningPreflight requires inspectDefaultKey when resolving the default updater key.',
       );
     }
-    return {
-      command: 'xcrun',
-      args: [
-        'notarytool',
-        'submit',
-        '--key',
-        keyPath,
-        '--key-id',
-        keyId,
-        '--issuer',
-        issuer,
-        '--wait',
-        '--output-format',
-        'json',
-        dmgPath,
-      ],
-      secrets: [keyPath, keyId, issuer],
-    };
+    const inspection = inspectDefaultKey(updaterKey.key) ?? {};
+    if (!inspection.isFile) {
+      problems.push(
+        `The default updater signing key was not found at ${updaterKey.key}. Restore the existing passwordless ` +
+          'key from its secure backup, or set TAURI_SIGNING_PRIVATE_KEY (key content or path). Do not generate or ' +
+          'rotate the key silently: the updater public key in tauri.conf.json must continue to match existing installs.',
+      );
+    } else if (inspection.size === 0) {
+      problems.push(`The default updater signing key at ${updaterKey.key} is empty.`);
+    } else if (inspection.readError) {
+      problems.push(`The default updater signing key at ${updaterKey.key} is not readable: ${inspection.readError}`);
+    }
   }
 
-  throw new Error(`Unsupported Apple notarization method ${JSON.stringify(notarizationMethod)}.`);
+  return { ok: problems.length === 0, problems, updaterKey };
+}
+
+export function formatReleasePlan({
+  repository,
+  headSha,
+  releaseBranch = RELEASE_BRANCH,
+  version,
+  latestPublished = null,
+  nodeArch,
+  arch,
+  notes = '',
+  updaterKey,
+  names,
+}) {
+  return [
+    'Colima Manager release preflight',
+    `  repository:   ${repository}`,
+    `  source:       ${releaseBranch} at ${headSha} (clean; equals origin/${releaseBranch}; origin/main may differ)`,
+    `  version:      ${version} (package.json, Cargo.toml and tauri.conf.json agree)`,
+    latestPublished === null
+      ? '  published:    no published release yet'
+      : `  published:    ${latestPublished} (highest published version)`,
+    `  tag:          ${version}`,
+    `  arch:         ${nodeArch} -> ${arch}`,
+    `  notes:        CHANGELOG.md [${version}] (${notes.length} characters)`,
+    '  ruleset:      active release-branch protections verified (no bypass actors)',
+    '  distribution: GitHub Releases only; no App Store, TestFlight, or Apple-hosted distribution',
+    '  app signing:  unsigned or Tauri default ad-hoc; no Apple Developer ID or notarization',
+    `  updater key:  ${
+      updaterKey.source === 'default'
+        ? `default passwordless key at ${updaterKey.key}`
+        : 'TAURI_SIGNING_PRIVATE_KEY from environment'
+    } (contents not printed)`,
+    '  policy:       draft only; no publish, no overwrite, no force',
+    `  warning:      ${UNSIGNED_RELEASE_WARNING}`,
+    '  upload names:',
+    ...Object.values(names).map((name) => `    - ${name}`),
+  ];
 }
 
 export function redactSecrets(text, secrets = []) {
@@ -621,18 +519,6 @@ export function updaterSigningKeySetting(env = {}, homeDir) {
     throw new Error('Cannot resolve the default updater signing key because the home directory is unavailable.');
   }
   return { key: path.join(homeDir, '.tauri', 'colima-manager.key'), source: 'default' };
-}
-
-export function appleApiKeyFileCandidates({ keyId, cwd, homeDir }) {
-  if (typeof keyId !== 'string' || keyId === '')
-    throw new Error('APPLE_API_KEY must contain the App Store Connect API key ID.');
-  const filename = `AuthKey_${keyId}.p8`;
-  return [
-    path.join(cwd, 'private_keys', filename),
-    path.join(homeDir, 'private_keys', filename),
-    path.join(homeDir, '.private_keys', filename),
-    path.join(homeDir, '.appstoreconnect', 'private_keys', filename),
-  ];
 }
 
 export async function resolveReleaseTarget({ release, resolveTagCommit, resolveCommitish }) {

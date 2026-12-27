@@ -14,10 +14,10 @@ Colima Manager has four layers:
 | React UI        | `src/` (webview)                              | Render status, collect clicks, call Tauri commands and the updater/process JS plugin APIs.          |
 | Rust host       | `src-tauri/src/`                              | Tauri setup and plugins, tray menu, window lifecycle, CLI invocation, status parsing, updater host. |
 | Colima CLI      | external `colima` executable                  | Owns the VM and container runtime; the Rust host only invokes it as a child process.                |
-| GitHub Releases | external `latest.json` + signed `.app.tar.gz` | Public updater manifest and signed archive, read only after the user clicks **Check for updates**.  |
+| GitHub Releases | external `latest.json` + minisign-signed `.app.tar.gz` | Public updater manifest and minisign-signed archive, read only after the user clicks **Check for updates**.  |
 
 There is no custom HTTP API, database, or remote service. The only remote read
-is the public GitHub Releases updater manifest and signed archive, fetched by
+is the public GitHub Releases updater manifest and minisign-signed archive, fetched by
 the Tauri updater plugin after the user clicks **Check for updates**.
 Application state lives in React state, webview `localStorage` (per-profile
 start-option drafts and onboarding), app config files (`selected-profile`,
@@ -38,7 +38,7 @@ Tauri commands in src-tauri/src/lib.rs (plugins: single-instance, autostart, not
    updater, process; CLI helpers in cli.rs, settings store in settings.rs,
    read-only Kubernetes config/file checks in kubernetes.rs)
    │  spawn_blocking(Command::new(resolved colima)) / read-only config + PATH checks
-   ├── GitHub Releases latest.json + signed .app.tar.gz (manual Check for updates only)
+   ├── GitHub Releases latest.json + minisign-signed .app.tar.gz (manual Check for updates only)
    ▼
 colima status --json / colima <start|stop|restart|update|prune|delete>
 colima.yaml kubernetes.* / KUBECONFIG / PATH kubectl lookup
@@ -458,7 +458,7 @@ from `@tauri-apps/plugin-process`. The related capability permissions are
 `src-tauri/tauri.conf.json` sets `bundle.createUpdaterArtifacts: true` and
 `plugins.updater` with the embedded public key, the endpoint
 `https://github.com/ansarisaqlain987/colima-manager/releases/latest/download/latest.json`,
-and `requireSignedVersion: true`. The private updater key is kept outside the
+and `requireSignedVersion: true`. The private updater minisign key is kept outside the
 repository at `~/.tauri/colima-manager.key` and is only referenced by the local
 release tooling (or `TAURI_SIGNING_PRIVATE_KEY`); it is never printed or
 committed.
@@ -482,10 +482,10 @@ state is active. Read-only diagnostics supply the app and Colima versions
 displayed by the card.
 
 Version 0.2.0 is the first build with the updater. Releases before it (0.1.0)
-cannot self-update and need a manual DMG install. A real signed update check,
-download, install, and relaunch has not been exercised at this snapshot: Apple
-signing/notarization credentials are not configured and no signed release build
-has been run.
+cannot self-update and need a manual DMG install. A real update check,
+download, install, and relaunch has not been exercised at this snapshot; it
+needs a published newer GitHub Release with a valid updater minisign signature.
+Apple signing/notarization is not required for GitHub Release distribution.
 
 ### Profile selection
 
@@ -820,7 +820,7 @@ notification permission command or notification plugin JS API.
   plugins are the intentional JS exception for the About & updates card.
 - **Restrictive CSP.** `src-tauri/tauri.conf.json` sets `default-src 'self'`,
   script/style self-only, and `img-src`/`font-src` self plus `data:`.
-- **Updates are signed and user-initiated.** The only JS plugin APIs are
+- **Updates are minisign-signed and user-initiated.** The only JS plugin APIs are
   `check`/`downloadAndInstall` from `@tauri-apps/plugin-updater` and `relaunch`
   from `@tauri-apps/plugin-process` in `useAppUpdater`. The updater reads the
   HTTPS GitHub `latest.json` endpoint and verifies the embedded public key with
@@ -872,62 +872,58 @@ notification permission command or notification plugin JS API.
 ## Release and distribution
 
 Releases are manual and local; there is no CI release workflow
-(`.github/workflows/release-macos.yml` was removed). The only release-related
-workflow is `.github/workflows/release-promotion-guard.yml`: it runs on `push`
-to `main` with `permissions: contents: read`, no secrets, and no build/publish
-steps. Its job/check is named `release-promotion-source` and fails unless the
-ref is `refs/heads/main`. It supplies the required status check for promoting a
-commit; it does not build a release.
+(`.github/workflows/release-macos.yml` was removed) and no release-promotion
+check workflow. GitHub Releases is the only distribution channel; there is no
+App Store, TestFlight, or Apple-hosted distribution.
 
-- Only the `release` branch can be released, and it must be an exact
-  fast-forward mirror of `main` (same commit SHA). All changes land on `main`
-  first; never add release-only commits or rewrite history.
+- Only the `release` branch can be packaged or released; `main` is never a
+  packaging branch and the two SHAs may differ. Release-related changes
+  (release tooling, docs/skills, version and changelog updates) may be present
+  on both branches and kept in sync through normal PRs.
 - `pnpm release:macos --dry-run` runs read-only `gh api` guards and prints the
   plan. `pnpm release:macos` requires macOS, `CI` unset, a clean worktree on
-  `release`, local HEAD == `origin/main` == `origin/release`, an active
-  `release` ruleset requiring `release-promotion-source` from GitHub Actions
-  (integration id 15368) with a successful latest check on HEAD, and the pinned
-  repository. The promotion gate checks that the effective branch rules include
-  every template protection (deletion, non-fast-forward, linear history, signed
-  commits, and the required check) and that each source ruleset is actively
-  enforced with empty bypass actors. It also requires the three version files to
+  `release`, local HEAD == `origin/release`, and the pinned repository. It
+  checks that the effective `release` branch rules include every template
+  protection (deletion, non-fast-forward, linear history and signed commits)
+  and that each source ruleset is actively enforced with empty bypass actors.
+  It also requires the three version files to
   agree with a version greater than the highest published release, a non-empty
   `CHANGELOG.md` section for that version, no existing intended tag/release, and
   no published release, draft, or repository tag targeting the same commit SHA
   (duplicate detection resolves releases and tags to commit SHAs, not commit
-  messages). It checks Apple signing/notarization settings and the
-  updater signing key without printing values.
-- The script runs `pnpm build:macos`, explicitly notarizes and staples the
-  outer DMG with `xcrun notarytool` using the validated Apple credentials (Tauri
-  still notarizes the app used by the updater archive), verifies `codesign`
-  (including a Developer ID Application authority), `xcrun stapler validate`,
-  and `spctl` for both the app and DMG, stages
-  `Colima.Manager_<version>_<arch>.dmg`,
+  messages). It checks only the updater minisign signing key
+  (`TAURI_SIGNING_PRIVATE_KEY`, default `~/.tauri/colima-manager.key`) without
+  printing its value; no Apple signing credentials or certificates are required.
+- The script runs `pnpm build:macos`. The `.app` and DMG are unsigned or use
+  Tauri's default ad-hoc signature; no Apple Developer ID signing or
+  notarization is required or performed. Gatekeeper may warn or block the
+  first direct launch; users may need to right-click Open, approve the app in
+  System Settings, or clear the quarantine attribute with `xattr`. The script
+  checks that the app bundle, DMG, `.app.tar.gz`, and `.sig` exist, are
+  non-empty, and are fresh, optionally inspects `codesign` only as a non-fatal
+  diagnostic, stages `Colima.Manager_<version>_<arch>.dmg`,
   `Colima.Manager_<version>_<arch>.app.tar.gz`, its `.sig`, `latest.json`, and
   release notes under ignored `.release-artifacts/`, rechecks state, then runs
   `gh release create ... --draft --target <full HEAD SHA>`. `latest.json`
   contains `version`, `notes`, `pub_date`, and identical entries for
   `darwin-<arch>` and `darwin-<arch>-app`. It never publishes, deletes,
   overwrites, force-pushes, or moves tags.
-- `.github/workflows/release-promotion-guard.yml`,
-  `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
-  history, signed commits, required `release-promotion-source` check from
-  integration 15368, no bypass actors), and the 39 Node tests
+- `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
+  history, signed commits, no bypass actors) and the 36 Node tests
   (`pnpm test:release`) make up the guard tooling. `pnpm verify` includes those
   tests.
 - **Bootstrap is pending at this snapshot.** The ruleset has not been applied
-  yet and `release` is currently unprotected. After the feature merges to
-  `main`: wait for the successful `release-promotion-source` check on that
-  merge commit, fast-forward `release` while it is still unprotected
-  (`force=false`), then apply the ruleset from
-  `scripts/release-branch-ruleset.json` and verify
+  yet and `release` is currently unprotected. Apply
+  `scripts/release-branch-ruleset.json` to `release` and verify
   `GET /repos/ansarisaqlain987/colima-manager/rules/branches/release`. The
   release script fails closed until this is done. The step-by-step commands
   live in [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
-- **Signing state:** Apple signing/notarization credentials are not currently
-  configured and no signed release build has been run. The updater key is at
-  `~/.tauri/colima-manager.key` (public key embedded) and must never be
-  printed, committed, or rotated just to pass a build.
+- **Distribution and signing state:** GitHub Releases is the only distribution
+  channel. Local release builds are unsigned or Tauri default ad-hoc; Apple
+  Developer ID signing and notarization are intentionally not used, and
+  Gatekeeper may warn or block the first direct launch. The updater minisign
+  key is at `~/.tauri/colima-manager.key` (public key embedded) and must never
+  be printed, committed, or rotated just to pass a build.
 
 Full policy and commands:
 [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
@@ -978,8 +974,9 @@ changing it:
   `useAppUpdater`. It has no mount/timer check, no automatic install, and no
   automatic relaunch. `open_repository` opens the fixed GitHub URL. Version
   0.2.0 is the first updater-capable version; 0.1.0 needs a manual DMG install.
-  Apple signing/notarization credentials are not configured, no signed release
-  build has been run, and the release ruleset bootstrap is still pending.
+  Local GitHub Release builds are unsigned or Tauri default ad-hoc (Gatekeeper
+  may warn on first launch), and the release ruleset bootstrap is still
+  pending.
 - The header **Preferences** dialog (via `usePreferences`) is available even
   when Colima is missing or unavailable. It controls auto-refresh/interval,
   background notifications, confirm before stopping, default profile, launch at

@@ -23,8 +23,8 @@ Manager. Commands use **pnpm**; do not substitute npm or yarn.
   `brew install kubectl` when it is missing.
 - Optional: Docker, for the containerized CI check.
 - For local releases only: [GitHub CLI](https://cli.github.com/) authenticated
-  with `gh`, plus Apple Developer ID signing/notarization credentials and the
-  updater private key. These are not currently configured; see
+  with `gh` and the updater minisign private key (never committed). No Apple
+  Developer ID or notarization credentials are required. See
   [Release and build output](#release-and-build-output).
 
 The UI can launch without Colima installed, but status and lifecycle actions
@@ -68,11 +68,11 @@ Run these from the repository root unless a command says otherwise.
 | `pnpm build`                   | `tsc && vite build` → `dist/`                                           | After frontend/TS changes                      |
 | `pnpm test`                    | Run the Vitest suite once                                               | After frontend logic changes                   |
 | `pnpm test:watch`              | Run Vitest in watch mode                                                | While writing frontend tests                   |
-| `pnpm test:release`            | Run the Node release-guard tests (39 tests)                             | After changing `scripts/release-*.mjs`         |
+| `pnpm test:release`            | Run the Node release-guard tests (36 tests)                             | After changing `scripts/release-*.mjs`         |
 | `pnpm preview`                 | Preview the built Vite output                                           | Quick check of the web build only              |
 | `pnpm tauri build`             | Build/package the desktop app                                           | Release-style local check                      |
 | `pnpm build:macos`             | `pnpm tauri build --bundles app dmg` (plus updater archive/signature)   | Build the macOS `.app` and DMG locally         |
-| `pnpm release:macos`           | Local signed/notarized release: guards, build, verify, **draft** only   | Manual release from exact-mirror `release`     |
+| `pnpm release:macos`           | Local unsigned (or ad-hoc) release: guards, build, verify, **draft** only | Manual release from `release` (never `main`) |
 | `pnpm release:macos --dry-run` | Read-only release guards and printed plan                               | Preflight before a real local release          |
 | `pnpm build:app`               | `pnpm tauri build --no-bundle`                                          | Compile the app without installers             |
 | `pnpm lint:check`              | ESLint `src/` + Prettier check on TS/TSX                                | After frontend edits                           |
@@ -109,7 +109,7 @@ baseline before handing off.
 | `package.json`, `Cargo.toml`, lockfiles, dependencies  | Install/build checks relevant to the ecosystem, then the full baseline                                                                                                                                                                                                                                                           | Commit the corresponding lockfile. Avoid mixing unrelated dependency changes.             |
 | Scripts, lint config, `tsconfig`, Vite config          | The affected check plus the full baseline                                                                                                                                                                                                                                                                                        | Update this file and `AGENTS.md` when commands/conventions change.                        |
 | CI workflow or `Dockerfile`                            | The same command CI runs: `docker build --pull -t colima-manager-ci .`                                                                                                                                                                                                                                                           | Requires Docker. Tauri CI is manual-only while the self-hosted runner is unavailable.     |
-| Release scripts, ruleset, or promotion guard           | `pnpm test:release`; after bootstrap and credentials exist, `pnpm release:macos --dry-run`                                                                                                                                                                                                                                       | Guards fail closed until the ruleset is applied; never publish from a check.              |
+| Release scripts or ruleset                             | `pnpm test:release`; after bootstrap and the updater key exist, `pnpm release:macos --dry-run`                                                                                                                                                                                                                                   | Guards fail closed until the ruleset is applied; package only from `release`.             |
 | Docs only                                              | Re-read the links and claims; run Prettier on changed Markdown and check relative links/anchors                                                                                                                                                                                                                                  | No build needed, but verify commands/paths you mention still exist.                       |
 
 ### Full baseline (frontend + Rust + release)
@@ -169,7 +169,7 @@ re-stage, and retry. Never bypass it with `--no-verify`.
 At this snapshot:
 
 - The suites contain 61 Rust tests, 125 Vitest tests (99 in
-  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 39 Node
+  `src/App.test.tsx`, 26 in `src/lib/colima.test.ts`), and 36 Node
   release-guard tests in `scripts/release-lib.node-test.mjs`.
 - Rust unit tests in `src-tauri/src/lib.rs`, `settings.rs`,
   `notifications.rs`, and `kubernetes.rs` cover status JSON parsing and
@@ -219,9 +219,9 @@ At this snapshot:
 - Node release tests in `scripts/release-lib.node-test.mjs` use `node --test`
   and cover SemVer precedence and version agreement, changelog section
   extraction, architecture/asset naming, `latest.json` generation, version
-  ordering, exact-mirror release source checks, the promotion-check/ruleset
-  gate (every template protection, active enforcement, and empty bypass
-  actors), signing environment and key lookup, DMG notarization command and
+  ordering, release-source checks, the release-ruleset gate (every template
+  protection, active enforcement, and empty bypass
+  actors), updater signing preflight and key lookup, the release-plan warning,
   secret redaction, duplicate-release detection by commit SHA (published
   releases, drafts, and all repository tags at HEAD), and the ruleset
   template. Run `pnpm test:release`.
@@ -376,22 +376,22 @@ items that need a built `.app` are called out at the end of the checklist:
     install, and restart errors are inline; install/restart are disabled with a
     wait message while a Colima operation is busy. Confirm the card is present
     when Colima is missing or unavailable.
-24. A real signed update check → download → install → relaunch needs a
-    Developer ID-signed/notarized build, configured Apple signing/notarization
-    credentials, a published newer release, and an older updater-capable
-    installed build. At this snapshot those Apple credentials are not
-    configured and no signed release build has been run, so this end-to-end
-    flow is not yet verified. Version 0.1.0 cannot self-update; install the
-    0.2.0 DMG manually first.
+24. A real update check → download → install → relaunch needs a published
+    newer GitHub Release with a valid updater minisign signature and an older
+    updater-capable installed build. Apple signing/notarization is not
+    required, but Gatekeeper may warn or block the first direct launch of an
+    unsigned (or Tauri default ad-hoc) build; users may need to right-click
+    Open, approve it in System Settings, or clear the quarantine attribute with
+    `xattr`. At this snapshot this end-to-end flow is not yet verified. Version
+    0.1.0 cannot self-update; install the 0.2.0 DMG manually first.
 
 Launch at login, single-instance handoff, and notification delivery need a
 built `.app` (for example `pnpm build:app` or `pnpm tauri build`) and cannot be
 fully verified in unit tests. Do not treat the Vitest/Rust suites as covering
-those macOS integrations. A signed update check/download/install/relaunch also
-needs signed artifacts and a published newer release; at this snapshot Apple
-signing/notarization credentials are not configured and no signed build has
-been run. Do not treat the updater Vitest coverage as an end-to-end signed
-update test.
+those macOS integrations. An update check/download/install/relaunch also needs
+a published newer release with a valid updater minisign signature; Apple
+signing/notarization is not required. Do not treat the updater Vitest coverage
+as an end-to-end update test.
 
 `colima start`, `colima stop`, `restart`, `update`, `prune`, and `delete`
 change local VM state (delete removes the profile's containers, runtime data,
@@ -406,16 +406,17 @@ toggle, preview, and read-only info with injected configs.
 
 ## Release and build output
 
-Releases are manual, local macOS releases. There is no CI release workflow
-(`.github/workflows/release-macos.yml` was removed). The only release-related
-workflow is `.github/workflows/release-promotion-guard.yml`, which runs on
-pushes to `main` and supplies the `release-promotion-source` check required for
-promotion; it has read-only permissions, no secrets, and no build/publish
-steps.
+Releases are manual, local macOS releases distributed through GitHub Releases
+only; there is no App Store, TestFlight, or Apple-hosted distribution. There is
+no CI release workflow (`.github/workflows/release-macos.yml` was removed) and
+no release-promotion check workflow. Release-related changes (release tooling,
+docs/skills, version and changelog updates) may be present on both branches and
+kept in sync through normal PRs.
 
 - `pnpm build:macos` is `pnpm tauri build --bundles app dmg`. With
   `bundle.createUpdaterArtifacts: true` it produces the `.app`, DMG,
-  `.app.tar.gz`, and `.app.tar.gz.sig` (given signing setup) under
+  `.app.tar.gz`, and `.app.tar.gz.sig` (given the updater minisign signing key;
+  no Apple signing setup is required) under
   `src-tauri/target/release/bundle/`.
 - `pnpm build:app` builds without bundling.
 - `pnpm release:macos --dry-run` runs all release guards with read-only
@@ -423,43 +424,47 @@ steps.
 - `pnpm release:macos` is the only release entry point
   (`scripts/release-macos.mjs`, with pure guards/helpers in
   `scripts/release-lib.mjs`). It requires macOS, Node 24, authenticated `gh`,
-  `CI` unset, a clean checkout on `release`, and local HEAD == `origin/main` ==
-  `origin/release`. `release` must be an exact fast-forward mirror of `main`;
-  land every change on `main` first. It also requires every protection in
+  `CI` unset, a clean checkout on `release`, and local HEAD ==
+  `origin/release`. `release` is the only branch that may create a package;
+  never build from `main`, and `origin/main` may be at a different SHA. It
+  also requires every protection in
   `scripts/release-branch-ruleset.json` on the effective `release` rules
-  (deletion, non-fast-forward, linear history, signed commits, and the
-  `release-promotion-source` check from GitHub Actions, integration id 15368),
-  plus an active source ruleset with no bypass actors and a successful latest
-  check on HEAD, the three version files agreeing on a version greater than the
+  (deletion, non-fast-forward, linear history and signed commits), plus an
+  active source ruleset with no bypass actors, the three version files
+  agreeing on a version greater than the
   highest published release, a non-empty `CHANGELOG.md` section for that
-  version, signing/notarization credentials (`APPLE_SIGNING_IDENTITY` plus
-  Apple ID or App Store Connect API key variables), and the updater key
+  version, and the updater minisign key
   (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
-  `~/.tauri/colima-manager.key`). It refuses duplicates by commit SHA across
-  published releases, drafts, and all repository tags pointing at HEAD, prints
-  only whether secrets exist, builds the app and DMG, explicitly notarizes and
-  staples the outer DMG with `xcrun notarytool` (Tauri still notarizes the app
-  used by the updater archive), validates `codesign`/`stapler`/`spctl` for both
-  app and DMG, stages
+  `~/.tauri/colima-manager.key`). It does not require or use Apple
+  signing/notarization credentials, certificates, or tools. It refuses
+  duplicates by commit SHA across published releases, drafts, and all
+  repository tags pointing at HEAD, prints only whether the updater key is
+  present, builds the unsigned (or Tauri default ad-hoc) app and DMG with
+  `pnpm build:macos`, validates that the app bundle, DMG, updater archive, and
+  `.sig` exist and are non-empty (optionally inspecting `codesign` only as a
+  non-fatal diagnostic), stages
   `Colima.Manager_<version>_<arch>.dmg`,
   `Colima.Manager_<version>_<arch>.app.tar.gz`, its `.sig`, `latest.json`, and
   notes under ignored `.release-artifacts/`, then creates a **draft** with
   `gh release create ... --draft --target <full HEAD SHA>`. It never publishes,
   force-pushes, or deletes/overwrites a release or asset. `latest.json` lists
   both `darwin-<arch>` and `darwin-<arch>-app` entries with the same signature
-  and URL.
+  and URL. Gatekeeper may warn or block the first direct launch of the
+  unsigned (or ad-hoc) build; users may need to right-click Open, approve it
+  in System Settings, or clear the quarantine attribute with `xattr`. The
+  script does not automate any Gatekeeper bypass or Apple step.
 - **Pending post-merge bootstrap:** at this snapshot the release ruleset has
-  not been applied and `release` is unprotected. After this tooling merges to
-  `main`: wait for a successful `release-promotion-source` check on the merge
-  commit, fast-forward `release` to that same SHA while it is still unprotected
-  (`force=false`), then apply `scripts/release-branch-ruleset.json` and verify
+  not been applied and `release` is unprotected. Apply
+  `scripts/release-branch-ruleset.json` to `release` and verify
   `gh api repos/ansarisaqlain987/colima-manager/rules/branches/release`. The
-  script fails closed until the ruleset and check exist. Exact commands are in
+  script fails closed until the ruleset is active. Exact commands are in
   [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
-- **Credentials are not configured at this snapshot:** Apple
-  signing/notarization credentials are not set and no signed release build has
-  been run. The updater private key is local at `~/.tauri/colima-manager.key`;
-  never print, commit, or regenerate it casually.
+- **Distribution and signing:** GitHub Releases is the only distribution
+  channel. Local builds and the DMG are unsigned or Tauri default ad-hoc; no
+  Apple Developer ID identity or notarization credentials are used, and
+  Gatekeeper may warn on the first direct launch. The updater minisign key is
+  local at `~/.tauri/colima-manager.key`; never print, commit, or regenerate it
+  casually.
 - Version numbers are present in `package.json`, `src-tauri/Cargo.toml`, and
   `src-tauri/tauri.conf.json` (0.2.0 at this snapshot); keep them in sync when
   bumping, and add the matching `CHANGELOG.md` section.
@@ -488,9 +493,9 @@ steps.
 | Kubernetes info says the config could not be read        | The panel shows `config_path`/`config_error`. Check `<config-base>/<profile>/colima.yaml`; the config base follows Colima's precedence (existing `COLIMA_HOME`, existing `~/.colima`, `$XDG_CONFIG_HOME/colima`, then `~/.colima`).                                                                                            |
 | Kubernetes details are Unknown or the switch is disabled | Unknown saved state can mean a missing/unreadable/malformed profile config. The switch is intentionally disabled while running, busy, or when status is unavailable, and for runtimes other than docker/containerd (`incus`). Stop the profile and re-check status before changing it.                                         |
 | `kubectl is not installed` warning                       | The panel checks `PATH` for an executable `kubectl` only. Install it (for example `brew install kubectl`), then reload the panel; the app never runs `kubectl` for this check.                                                                                                                                                 |
-| `Check for updates` fails or offers no version           | It reads the published GitHub `releases/latest/download/latest.json`; drafts are not served there, and the manifest must name a newer signed version. Check network access, that the release is published, and the inline error. There is no background or timer check. At this snapshot no signed release has been built yet. |
-| `pnpm release:macos` reports a missing ruleset/check     | The one-time post-merge bootstrap is pending at this snapshot: wait for the successful `release-promotion-source` check on `main`, fast-forward `release`, apply `scripts/release-branch-ruleset.json`, and verify `/rules/branches/release`. Do not weaken or bypass the ruleset.                                             |
-| Release signing preflight fails                          | It checks presence only: `APPLE_SIGNING_IDENTITY`, Apple ID or App Store Connect API variables, and `TAURI_SIGNING_PRIVATE_KEY` (default `~/.tauri/colima-manager.key`). Apple signing/notarization credentials are not configured at this snapshot; never print or commit secrets, and do not upload unsigned artifacts.      |
+| `Check for updates` fails or offers no version           | It reads the published GitHub `releases/latest/download/latest.json`; drafts are not served there, and the manifest must name a newer version with a valid updater minisign signature. Check network access, that the release is published, and the inline error. There is no background or timer check. |
+| `pnpm release:macos` reports a missing ruleset           | The one-time bootstrap is pending at this snapshot: apply `scripts/release-branch-ruleset.json` to `release` and verify `/rules/branches/release`. Do not weaken or bypass the ruleset.                                                                                                                                     |
+| Release signing preflight fails                          | It checks only the updater minisign key: `TAURI_SIGNING_PRIVATE_KEY` or a non-empty, readable `~/.tauri/colima-manager.key`. No Apple environment variable or certificate is required. Never print or commit the key.                                                                                                         |
 
 ## Documentation upkeep
 

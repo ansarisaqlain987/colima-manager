@@ -96,23 +96,30 @@ use it as source material for tracked documentation.
   registered in `lib.rs`. The updater private key is local at
   `~/.tauri/colima-manager.key` and never belongs in the repo/CI. **0.2.0 is the
   first updater-capable release; 0.1.0 needs a manual DMG install.**
-- **Releases are manual and local-only.** `pnpm release:macos` runs
-  `scripts/release-macos.mjs` from a clean checkout on the `release` branch,
-  which must exactly mirror `main` (same SHA; land every change on `main`
-  first). There is no CI release build; `.github/workflows/release-promotion-guard.yml`
-  only creates the `release-promotion-source` check on pushes to `main`. The
-  script requires a successful check on HEAD and the active
-  `scripts/release-branch-ruleset.json` ruleset (all template protections,
-  active enforcement, empty bypass actors), a newer version with matching
-  `CHANGELOG.md` notes, signing/notarization credentials, and no existing
-  release, draft, or repository tag targeting the same commit SHA. It builds
-  the `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`, notarizes and
-  staples the outer DMG explicitly, then creates a **draft** release only;
-  never publish automatically, force-push, overwrite, or delete a release.
-  At this snapshot the ruleset is not applied yet (`release` is unprotected):
-  after merge, wait for the successful guard check on `main`, fast-forward
-  `release`, apply the ruleset, and verify it. Apple signing/notarization
-  credentials are currently not configured and no signed build has been run.
+- **Releases are manual, local-only GitHub Releases.** GitHub Releases is the
+  only distribution channel: there is no App Store, TestFlight, or
+  Apple-hosted distribution. `pnpm release:macos` runs
+  `scripts/release-macos.mjs` from a clean checkout on the `release` branch;
+  `main` is never a packaging branch and `origin/main` may be at a different
+  SHA. Release-related changes (release tooling, release docs/skills, version
+  and changelog updates) may be present in both `main` and `release`; keep
+  them in sync through normal main→release PRs instead of chasing release-only
+  ownership. There is no CI release build. The script requires the active
+  `scripts/release-branch-ruleset.json` ruleset (deletion, non-fast-forward,
+  linear history and signed-commit protections; active enforcement and empty
+  bypass actors), a newer version with matching `CHANGELOG.md` notes, the
+  updater minisign key
+  (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
+  `~/.tauri/colima-manager.key`), and no existing release, draft, or
+  repository tag targeting the same commit SHA. It builds the unsigned (or
+  Tauri default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`,
+  then creates a **draft** release only; never publish automatically,
+  force-push, overwrite, or delete a release. No Apple Developer ID signing or
+  notarization is required or performed. Gatekeeper may warn or block the
+  first direct launch; users may need to right-click Open, approve the app in
+  System Settings, or clear the quarantine attribute with `xattr`. At this
+  snapshot the ruleset is not applied yet (`release` is unprotected): apply
+  `scripts/release-branch-ruleset.json` to `release` and verify it.
 - When a guarded operation that runs finishes, Rust posts a notification only
   when `notifications_enabled` is true (default) and the main window is hidden
   or minimized, for both success and failure (`Colima <action> finished` /
@@ -183,11 +190,9 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   fixtures.
 - `scripts/release-macos.mjs` — local release entry point (`pnpm release:macos`
   and `--dry-run`); `scripts/release-lib.mjs` — pure release guard and artifact
-  helpers; `scripts/release-lib.node-test.mjs` — 39 Node release tests;
+  helpers; `scripts/release-lib.node-test.mjs` — 36 Node release tests;
   `scripts/release-branch-ruleset.json` — release-branch ruleset template.
 - `CHANGELOG.md` — release notes source keyed by app version.
-- `.github/workflows/release-promotion-guard.yml` — main-push-only
-  `release-promotion-source` check; no build or publish logic.
 - `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
   tray, and window events; `src-tauri/src/cli.rs` — pure CLI parsers,
   validators, option DTOs, and argument builders; `src-tauri/src/settings.rs` —
@@ -240,11 +245,13 @@ Rules for new code:
 - Keep updater behavior manual-only: no automatic check on mount or a timer, no
   automatic install or restart, separate explicit install and **Restart now**
   actions, inline errors, and install/restart disabled during busy Colima
-  operations. Updates are signed via the updater public key in
+  operations. Updates are minisign-signed via the updater public key in
   `tauri.conf.json`; the private key stays outside the repo.
-- Release only from the clean `release` branch at the same SHA as `main` using
-  `pnpm release:macos`; keep it draft-only and never bypass the promotion check,
-  ruleset, version/changelog, signing, or duplicate-by-SHA guards.
+- Release only from the clean `release` branch (never `main`) using
+  `pnpm release:macos`; `origin/main` may be at a different SHA. Release-related
+  changes (tooling, docs/skills, version/changelog) may exist on both branches
+  and should stay in sync. Keep it draft-only and never bypass the ruleset,
+  version/changelog, updater-signing, or duplicate-by-SHA guards.
 - Use the shared `SelectedProfile` state for window and tray actions; never
   assume the default profile on a new command path. Profile-list parsing
   accepts both NDJSON and a JSON array.
@@ -302,17 +309,18 @@ The full command reference and post-change matrix are in
   window; later launches start hidden unless **Open window at launch** is
   enabled—use the tray menu's **Open App** item. Autostart, single-instance
   handoff/reopen, and notification delivery need a built `.app` and cannot be
-  fully verified by unit tests. A signed update download/install/restart needs
-  signed Apple/updater credentials and a published newer release; at this
-  snapshot the Apple credentials are not configured and that flow has not been
-  exercised.
+  fully verified by unit tests. A real update check/download/install/restart
+  needs a published newer GitHub Release with a valid updater minisign
+  signature; Apple signing/notarization is not required, but Gatekeeper may
+  warn on the first launch of an unsigned (or ad-hoc) build. That flow has not
+  been exercised.
 - **Shared verification pipeline:** `pnpm verify` — the same step the Dockerfile
   and pre-commit hook run (frontend lint/test, Node release tests, frontend
   build, Rust checks, Tauri build).
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
 - **Tests:** Vitest/RTL tests cover the frontend, Rust unit tests cover the
-  CLI/state logic, and 39 Node tests cover the release-guard library.
+  CLI/state logic, and 36 Node tests cover the release-guard library.
   `pnpm test`, `cargo test`, `pnpm test:release`, and `pnpm verify` run them.
   Add tests with logic changes and keep them in `pnpm verify`.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
@@ -344,7 +352,7 @@ The full command reference and post-change matrix are in
   plugins stay Rust-owned with no JS plugin packages or permissions; the
   updater and process plugins are the deliberate JS exception used by
   `useAppUpdater`. Notification permission is managed in macOS System Settings.
-- **Updates are manual and signed.** Never check on mount or a timer, never
+- **Updates are manual and minisign-signed.** Never check on mount or a timer, never
   auto-install or auto-relaunch; keep an explicit **Download and install
   update** and a separate **Restart now** (`relaunch()`), progress/status,
   inline errors, and busy-disabled install/restart. Keep
@@ -352,16 +360,20 @@ The full command reference and post-change matrix are in
   public key and `requireSignedVersion: true`, and never commit the private key
   (`~/.tauri/colima-manager.key`). 0.2.0 is the first updater-capable version;
   0.1.0 requires a manual DMG install.
-- **Releases stay manual, local, and draft-first.** Only the clean `release`
-  branch that exactly mirrors `main` may be released; no CI release workflow or
-  auto publish. Run `pnpm release:macos` (never bypass its checks), which
-  requires the successful `release-promotion-source` check, active
-  release-branch ruleset, version/changelog agreement, signing credentials, and
-  duplicate-by-SHA protection (drafts and all tags at HEAD included), and
-  creates a draft only. The ruleset is still pending post-merge bootstrap at
-  this snapshot; Apple
-  signing/notarization credentials are not configured and no signed release
-  build has been run.
+- **Releases stay manual, local, release-branch-only, and draft-first.** Only a
+  clean `release` checkout at `origin/release` may be released; `main` is
+  never a packaging branch and may be at a different SHA. Release-related
+  changes (release tooling, docs/skills, version/changelog) may be present on
+  both branches and kept in sync through normal PRs. No CI release workflow or
+  auto publish. Run
+  `pnpm release:macos` (never bypass its checks), which requires the active
+  release-branch ruleset, version/changelog agreement, the updater minisign
+  key, and duplicate-by-SHA protection (drafts and all tags at HEAD included),
+  and creates a draft only. GitHub Releases is the only distribution channel.
+  The app and DMG are unsigned or Tauri default ad-hoc; no Apple Developer ID
+  signing or notarization is used, and Gatekeeper may warn or block the first
+  direct launch. The ruleset is still pending post-merge bootstrap at this
+  snapshot.
 - First launch always shows the main window. Subsequent launches show it only
   when `open_window_at_launch` is true (default false). Window close hides it;
   closing should not become an exit. Keep the main window `visible:false` and
@@ -416,11 +428,11 @@ The full command reference and post-change matrix are in
   explicitly asks.**
 - **Never publish a release** or make a draft public without explicit user
   confirmation; follow `.skills/publish-release/`.
-- **Do not bypass release governance.** Releases come only from `release` after
-  it exactly fast-forwards to a guarded `main` commit. Never push release-only
-  commits, weaken or bypass the ruleset or promotion check, reuse a commit/tag,
-  or publish automatically. Never print or commit the updater private key or
-  Apple credentials.
+- **Do not bypass release governance.** Releases come only from `release`;
+  `main` may be at a different SHA and is never a packaging branch.
+  Never weaken or bypass the release ruleset, version/changelog,
+  updater-signing, or duplicate-by-SHA guards, reuse a commit/tag, or publish
+  automatically. Never print or commit the updater private key.
 - **Never commit `audit/`**, paste its contents into public docs/commits/PRs, or
   reference private review findings from tracked files.
 - **Do not run state-changing Colima commands casually.** `colima start`,
@@ -454,4 +466,4 @@ Custom OpenCode skills live under `.skills/`. Load them with `skill` tool when t
 | `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                                             |
 | `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                                    |
 | `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                                      |
-| `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Releases locally from exact-mirror `release`; creates a draft only, never publishes without separate explicit confirmation, and verifies the guard check/ruleset, version/changelog, signing, and duplicate-by-SHA. |
+| `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Releases locally from the guarded `release` branch (never `main`; `origin/main` may differ); release-related changes may live on both branches; uses GitHub Releases only; creates a draft only, never publishes without separate explicit confirmation, and verifies the ruleset, version/changelog, updater signing, and duplicate-by-SHA. |

@@ -96,19 +96,25 @@ belongs, and what to run after making a change.
   context name, kubeconfig path, version, port, and warnings for missing
   kubeconfig or `kubectl`, with a `kubectl` PATH-existence check and Kubernetes
   start-failure guidance.
-- **Releases are manual, local macOS releases** from the `release` branch only.
-  `release` is an exact fast-forward mirror of `main` (same SHA); every change
-  lands on `main` first. `pnpm release:macos` requires the successful
-  `release-promotion-source` GitHub check and active release-branch ruleset,
-  agreeing versions plus a newer version and matching `CHANGELOG.md` notes,
-  signing/notarization credentials, and no existing release, draft, or
-  repository tag at the same commit SHA. It builds the signed/notarized
-  `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`, explicitly notarizes
-  and staples the outer DMG, then creates a **draft** only. There is no CI
-  release workflow and no auto publish. At this snapshot the ruleset is not applied yet
-  (post-merge bootstrap pending) and Apple signing/notarization credentials are
-  not configured; no signed release build has been run.
-- Rust (61), Vitest (125), and Node release-guard (39) tests, including a shared
+- **Releases are manual, local macOS releases** from the `release` branch only,
+  distributed through GitHub Releases only. There is no App Store, TestFlight,
+  or Apple-hosted distribution. `main` is never a packaging branch, and
+  `origin/main` may be at a different SHA from `release`. Release-related
+  changes (release tooling, docs/skills, version and changelog updates) may be
+  present on both branches and kept in sync through normal PRs.
+  `pnpm release:macos` requires the active release-branch ruleset, agreeing
+  versions plus a newer version and
+  matching `CHANGELOG.md` notes, the updater minisign key
+  (`TAURI_SIGNING_PRIVATE_KEY`, default `~/.tauri/colima-manager.key`), and no
+  existing release, draft, or repository tag at the same commit SHA. It builds
+  the unsigned (or Tauri default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`,
+  and `latest.json`, then creates a **draft** only. No Apple Developer ID
+  signing or notarization is required or performed. Gatekeeper may warn or
+  block the first direct launch; users may need to right-click Open, approve
+  the app in System Settings, or clear the quarantine attribute with `xattr`.
+  There is no CI release workflow and no auto publish. At this snapshot the
+  ruleset is not applied yet (post-merge bootstrap pending).
+- Rust (61), Vitest (125), and Node release-guard (36) tests, including a shared
   Rust↔TypeScript status fixture, run through `pnpm verify`. See
   [development.md](development.md#testing).
 
