@@ -1,124 +1,116 @@
-# Colima Manager
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="128" height="128" alt="Colima Manager app icon" />
+</p>
 
-A desktop application for managing [Colima](https://github.com/abiosoft/colima) built with Tauri 2, React 19, TypeScript, and Rust.
+<h1 align="center">Colima Manager</h1>
 
-Features include multi-profile management, start configuration with presets,
-auto-refreshing status, streamed operation logs with cancellation, confirmed
-restart/update/prune/delete lifecycle actions, and first-run/diagnostics
-guidance. A per-profile Kubernetes panel compares live status with the saved
-config, lets a stopped profile enable, disable, or inherit Kubernetes for the
-next start, shows context/kubeconfig details, and offers troubleshooting
-guidance for common start failures. macOS integration adds single-instance
-window focusing, notifications for operations finished while the window is
-hidden or minimized, and a tray tooltip that shows the selected profile and
-status with a Refresh item. A Preferences dialog controls auto-refresh and its
-interval, background notifications, confirmation before stopping, the default
-profile, and startup (launch at login and open window at launch); it also shows
-the settings file path and can reset preferences to defaults. Stop and other
-lifecycle actions explain their impact in accessible dialogs; Delete requires
-typing the profile name, and Stop warns about Kubernetes and offers a warned
-force-stop option when confirmation is enabled.
+<p align="center">
+  <strong>A focused macOS menu-bar app for managing local Colima VMs.</strong><br />
+  Profiles, lifecycle, Kubernetes, live status, and operation logs — without leaving the desktop.
+</p>
 
-The **About & updates** card shows app and Colima versions, links to the GitHub
-repository, and offers **Check for updates** only when clicked. It never checks
-on a timer or installs automatically: an available update shows its version,
-date, and notes, installation is a separate action with progress, and
-**Restart now** is required to relaunch. Version 0.2.0 is the first
-updater-capable release; 0.1.0 must be updated with a manual DMG install.
-macOS releases are built and drafted locally from the `release` branch with
-`pnpm release:macos`; drafts are never published automatically.
+<p align="center">
+  <a href="https://github.com/ansarisaqlain987/colima-manager/releases/latest">
+    <img src="https://img.shields.io/github/v/release/ansarisaqlain987/colima-manager?label=release&sort=semver" alt="Latest release" />
+  </a>
+  <img src="https://img.shields.io/badge/platform-macOS-111827" alt="Platform: macOS" />
+  <img src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB" alt="Built with Tauri 2" />
+  <img src="https://img.shields.io/badge/React-19-149ECA" alt="React 19" />
+  <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6" alt="TypeScript 5.8" />
+  <img src="https://img.shields.io/badge/Rust-stable-000000" alt="Rust" />
+</p>
 
-> Before making any changes, read `AGENTS.md` for repository conventions and
-> workflow, then use the [developer documentation](docs/README.md) for
-> architecture, code placement, and development checks.
+Colima Manager wraps the installed [Colima](https://github.com/abiosoft/colima) CLI in a desktop UI built with Tauri 2, React 19, TypeScript, and Rust. It is a macOS menu-bar accessory app: it has no Dock icon, stays out of the way when closed, and keeps potentially disruptive actions explicit.
 
-## Repo Overview
+## Highlights
 
-- `src/` — React frontend. Entry point: `main.tsx`
-- `src-tauri/` — Rust backend and Tauri integration
-- `public/` — Static assets
-- `scripts/` — local macOS release entry point, guard library, ruleset template, and Node tests
-- `CHANGELOG.md` — versioned release notes read by the release script
-- `docs/` — Developer documentation: architecture, structure, development, and agent guide
-- `AGENTS.md` — Repository-specific guidance for skills and workflows
+- **Profiles and start options** — Manage multiple profiles, choose a default profile, configure CPU, memory, disk, runtime, and Kubernetes for the next start, and preview the Colima command first.
+- **Lifecycle with guardrails** — Start, stop, restart, update, prune, or delete a profile. Destructive actions use accessible confirmation dialogs; Delete requires typing the exact profile name and is re-validated by the backend.
+- **Live visibility** — Auto-refreshing status, streamed operation output with cancellation, an activity drawer, and a health/diagnostics panel. Operations that finish while the window is hidden can post a notification.
+- **Kubernetes awareness** — Keep live Kubernetes status separate from the saved next-start setting. See context, kubeconfig, version, and `kubectl` availability, plus guidance for common start failures.
+- **macOS integration** — Tray status with quick actions, Launch at login, optional Open window at launch, single-instance focusing, and a Preferences dialog for auto-refresh, notifications, stop confirmation, the default profile, and resetting settings.
+- **Manual updates** — The About & updates card shows app and Colima versions, checks only when you ask, and keeps download/install and **Restart now** as separate actions. Update archives are protected by a minisign signature.
 
-## Getting Started
+## Install
+
+Download the latest DMG from [GitHub Releases](https://github.com/ansarisaqlain987/colima-manager/releases/latest), open it, and drag **Colima Manager** into **Applications**.
+
+Colima Manager requires a separate [Colima installation](https://github.com/abiosoft/colima#installation). The app uses the installed `colima` CLI; set `COLIMA_PATH` to an executable if the GUI cannot find it. [`kubectl`](https://kubernetes.io/docs/tasks/tools/) is optional and only used for the Kubernetes panel's availability check. The current `0.2.0` release targets Apple silicon (`aarch64`).
+
+> [!WARNING]
+> **Unsigned build.** Releases are unsigned or use Tauri's default ad-hoc signature, and are not notarized. macOS Gatekeeper may warn or block the first launch. Use **Open** from the Finder context menu, or approve the app in **System Settings → Privacy & Security**. GitHub Releases is the only distribution channel — there is no App Store or TestFlight build.
+
+> [!NOTE]
+> `0.2.0` is the first release with in-app update checks. If you are on `0.1.0`, install `0.2.0` manually from the DMG first. Update checks are never automatic.
+
+## Development
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) with [pnpm](https://pnpm.io/)
-- [Rust](https://www.rust-lang.org/tools/install)
-- [Xcode](https://developer.apple.com/xcode/) (macOS)
-- [Colima](https://github.com/abiosoft/colima#installation) (required for the app to manage a VM)
-- `kubectl` on `PATH` (optional, for managing Kubernetes clusters from the Mac; the app only checks that it exists)
-- Docker (optional, for the containerized CI checks)
-- For local releases only: [GitHub CLI](https://cli.github.com/)
-  authenticated with `gh` and the updater minisign signing key (never
-  committed). No Apple Developer ID or notarization credentials are required.
-  See [docs/development.md](docs/development.md#release-and-build-output).
+- **macOS** with Xcode or the Xcode Command Line Tools for the native build.
+- **[Rust](https://www.rust-lang.org/tools/install)** — the container image uses 1.96.1.
+- **Node.js** (the CI baseline is Node 24) and **pnpm** (the repository pins 11.8.0).
+- **[Colima](https://github.com/abiosoft/colima#installation)** installed and on `PATH` to exercise VM lifecycle flows.
+- **`kubectl`** on `PATH` (optional) for the Kubernetes panel.
+- **Docker** (optional) for the containerized `pnpm verify` check.
 
-### Install
+### Quick start
 
 ```bash
 pnpm install
+pnpm tauri dev
 ```
 
-### Useful Commands
+`pnpm tauri dev` runs the complete desktop app and starts the Vite dev server on port 1420. `pnpm dev` starts only the browser frontend and cannot call Tauri commands, so use it for visual work only. The first Rust build takes a little while.
 
-Use `pnpm` for all commands in this repository.
+### Common commands
 
-- `pnpm dev` — Start the Vite dev server on port `1420`
-- `pnpm tauri dev` — Run the full desktop app in development
-- `pnpm build` — Build the frontend and output production assets
-- `pnpm test` — Run the Vitest frontend test suite
-- `pnpm test:release` — Run the Node release-guard tests (also part of `pnpm verify`)
-- `pnpm tauri build` — Package the desktop app
-- `pnpm build:macos` — Build the macOS `.app` and DMG (plus updater archive/signature)
-- `pnpm release:macos --dry-run` — Run release guards and print the plan without building or writing
-- `pnpm release:macos` — Build unsigned (or ad-hoc) macOS artifacts and create a **draft** release from `release`
-- `pnpm lint:check` — Check lint and formatting
-- `pnpm lint:fix` — Fix lint and formatting issues
-- See [docs/development.md](docs/development.md) for the full command reference and the checks to run after each type of change.
+| Command                        | Purpose                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------ |
+| `pnpm tauri dev`               | Run the full desktop app                                                       |
+| `pnpm test`                    | Run the Vitest/RTL frontend tests                                              |
+| `pnpm test:release`            | Run the Node release-guard tests                                               |
+| `pnpm lint:check`              | Run ESLint and Prettier checks for the frontend                                |
+| `pnpm verify`                  | Run the complete lint, test, build, Rust, and Tauri verification pipeline      |
+| `pnpm build`                   | Type-check and build the frontend production bundle                            |
+| `pnpm build:macos`             | Build the `.app`, DMG, and updater archive/signature                           |
+| `pnpm release:macos --dry-run` | Run the release guards and print the plan without building or writing anything |
 
-## Repository Notes
+`pnpm verify` runs ESLint/Prettier, Vitest, the Node release tests, the frontend build, Rust formatting/Clippy/check/tests, and `tauri build --no-bundle`. The pre-commit hook runs the same pipeline. See [docs/development.md](docs/development.md) for all commands and the check to run after each kind of change.
 
-- Frontend dev server port: `1420`
-- `src-tauri/**` is excluded from Vite file watching during `tauri dev`
-- `TAURI_DEV_HOST` can override the Tauri dev host
-- Rust crate name: `colima_manager_lib`
-- The app is a macOS menu-bar accessory app with no Dock icon. The first launch
-  always shows the window; later launches show it only when **Open window at
-  launch** is enabled (default off). Use the tray menu's **Open App** item to
-  show the window; closing the window hides it again. **Launch at login** uses
-  a macOS `LaunchAgent`, and a second launch or reopen focuses the existing
-  window. The tray tooltip shows `Colima Manager — <profile>: Running|Stopped|Unavailable`
-  and **Refresh** re-reads status. Operations that finish while the window is
-  hidden or minimized post a notification when **Background notifications** is
-  enabled in **Preferences**; macOS System Settings manages notification
-  permission. The Preferences dialog also shows the
-  `<app_config_dir>/settings.json` path.
-- App updates use the Tauri updater with a minisign-signed GitHub `latest.json`
-  manifest. The updater public key is embedded in `tauri.conf.json`; the
-  private key is local at `~/.tauri/colima-manager.key` and is not in the
-  repository.
-- GitHub Releases is the only distribution channel: there is no App Store,
-  TestFlight, or Apple-hosted distribution. Releases are manual and local-only,
-  and `release` is the only branch that may create a package. `release` must
-  exactly mirror `main` (same commit SHA): every change lands on `main` first,
-  including release tooling/docs and version/changelog updates, and is promoted
-  to `release` only through that exact mirror (never a release-only commit).
-  A push to `main` supplies the required `release-promotion-source` GitHub
-  Actions check, and the active release-branch ruleset requires it. The script
-  creates a draft only.
-  The macOS `.app` and DMG are unsigned or use Tauri's default ad-hoc
-  signature, so Apple Developer ID signing and notarization are not required.
-  Gatekeeper may warn or block the first direct launch; users may need to
-  right-click Open, approve the app in System Settings, or clear the
-  quarantine attribute with `xattr`. At this snapshot the release ruleset has
-  not been applied yet (post-merge bootstrap is pending).
+### Project layout
 
-## Where to Look First
+```text
+src/                 React 19 UI, hooks, styles, and Vitest tests
+src-tauri/           Rust backend, Tauri config, capabilities, and icons
+├── src/             lib.rs, cli.rs, settings.rs, notifications.rs, kubernetes.rs
+scripts/             Local release entry point, guard library, ruleset, and Node tests
+public/              Static frontend assets
+docs/                Architecture, project structure, development, and agent guides
+.github/workflows/   Manual Tauri CI and the main-only release-promotion guard
+AGENTS.md            Repository conventions and agent workflow
+CHANGELOG.md         Versioned release notes
+```
 
-1. Read `AGENTS.md` for repository rules, skills, and workflow.
-2. Read [docs/README.md](docs/README.md) for how the app works, where code
-   belongs, and which checks to run after a change.
+The React layer handles presentation and invokes Tauri commands. Rust owns Colima CLI execution, filesystem and config inspection, preferences persistence, and the tray, window, notification, and updater integration.
+
+### Documentation
+
+| Document                                       | What it covers                                                              |
+| ---------------------------------------------- | --------------------------------------------------------------------------- |
+| [Development guide](docs/development.md)       | Setup, every command, verification matrix, and release/build details        |
+| [Architecture](docs/architecture.md)           | End-to-end flows, commands, state, tray/window lifecycle, and security      |
+| [Project structure](docs/project-structure.md) | Where each type of code belongs                                             |
+| [Agent guide](docs/agent-guide.md)             | Task recipes, invariants, and the finishing checklist                       |
+| [AGENTS.md](AGENTS.md)                         | Repository rules, conventions, and workflow — read this before contributing |
+
+## Release and distribution
+
+Releases are manual, local, and distributed **only through GitHub Releases**.
+
+- All changes land on `main` first. `release` is a protected, exact fast-forward mirror of `main` and is the only branch used to package a release.
+- A push to `main` runs the main-only `release-promotion-source` check. The active release-branch ruleset requires that check, linear history, signed commits, and blocks force-pushes and deletion.
+- From a clean, synced `release` checkout, `pnpm release:macos` verifies the promotion check and ruleset, version and `CHANGELOG.md` agreement, duplicate release/tag checks by commit SHA, and the updater minisign key. It builds the unsigned (or Tauri default ad-hoc) `.app`, DMG, updater archive, signature, and `latest.json`, then creates a **draft** GitHub release. Publishing is a separate, explicit step.
+- No Apple Developer ID signing or notarization is used. The updater uses its own minisign signature and the GitHub-hosted `latest.json` endpoint; `0.2.0` is the first updater-capable release.
+
+For the full release checklist and guard details, see the [publish-release skill](.skills/publish-release/SKILL.md) and [docs/development.md](docs/development.md#release-and-build-output).
