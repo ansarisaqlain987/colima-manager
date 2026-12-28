@@ -87,7 +87,7 @@ src-tauri/           Rust backend, Tauri config, capabilities, and icons
 scripts/             Local release entry point, guard library, ruleset, and Node tests
 public/              Static frontend assets
 docs/                Architecture, project structure, development, and agent guides
-.github/workflows/   Manual Tauri CI and the main-only release-promotion guard
+.github/workflows/   Manual Tauri CI and the main→release promotion PR guard
 AGENTS.md            Repository conventions and agent workflow
 CHANGELOG.md         Versioned release notes
 ```
@@ -108,9 +108,9 @@ The React layer handles presentation and invokes Tauri commands. Rust owns Colim
 
 Releases are manual, local, and distributed **only through GitHub Releases**.
 
-- All changes land on `main` first. `release` is a protected, exact fast-forward mirror of `main` and is the only branch used to package a release.
-- A push to `main` runs the main-only `release-promotion-source` check. The active release-branch ruleset requires that check, linear history, signed commits, and blocks force-pushes and deletion.
-- From a clean, synced `release` checkout, `pnpm release:macos` verifies the promotion check and ruleset, version and `CHANGELOG.md` agreement, duplicate release/tag checks by commit SHA, and the updater minisign key. It builds the unsigned (or Tauri default ad-hoc) `.app`, DMG, updater archive, signature, and `latest.json`, then creates a **draft** GitHub release. Publishing is a separate, explicit step.
+- All changes land on `main` first. `release` is protected and is the only branch used to package a release. Promotions are pull requests from `main` to `release`, merged with a **merge commit**; the branch SHAs legitimately differ, but the `release` tree must match `main`.
+- A `main → release` PR runs the `release-promotion-source` check. The active ruleset requires it, allows merge commits only, requires signed commits, and blocks force-pushes and deletion.
+- From a clean `release` checkout whose HEAD matches `origin/release` and whose tree matches `origin/main`, `pnpm release:macos` verifies the active ruleset and content, version and `CHANGELOG.md` agreement, duplicate release/tag checks by commit SHA, and the updater minisign key. It builds the unsigned (or Tauri default ad-hoc) `.app`, DMG, updater archive, signature, and `latest.json`, then creates a **draft** GitHub release. Publishing is a separate, explicit step.
 - No Apple Developer ID signing or notarization is used. The updater uses its own minisign signature and the GitHub-hosted `latest.json` endpoint; `0.2.0` is the first updater-capable release.
 
 For the full release checklist and guard details, see the [publish-release skill](.skills/publish-release/SKILL.md) and [docs/development.md](docs/development.md#release-and-build-output).
