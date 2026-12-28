@@ -56,23 +56,35 @@ code if it differs, then fix the docs in the same change.
   `~/.tauri/colima-manager.key`, never committed. 0.2.0 is the first
   updater-capable version; 0.1.0 needs a manual DMG install.
 - Releases are manual, local macOS releases via `pnpm release:macos` from a
-  clean `release` checkout that exactly mirrors `main` (same SHA; land every
-  change on `main` first). `main` is never a packaging branch and release-only
-  commits are forbidden; release-related changes (tooling, docs/skills,
-  version and changelog updates) must also land on `main` first and reach
-  `release` only through the exact mirror. There is no CI release workflow;
-  the main-push-only `release-promotion-source` check gates promotion. Releases
-  are distributed through GitHub Releases only (no App Store, TestFlight, or
-  Apple-hosted distribution). The script verifies that check (GitHub Actions,
-  integration id 15368) and every template release-ruleset protection (active
-  enforcement and empty bypass actors included), matching/newer versions and
-  `CHANGELOG.md` notes, the updater minisign key, and duplicate
-  release/draft/tag conflicts by commit SHA, then builds unsigned (or Tauri
-  default ad-hoc) `.app`/DMG/updater artifacts, generates `latest.json`, and
-  creates a **draft** only. No Apple Developer ID signing or notarization is
-  required or performed; Gatekeeper may warn or block the first direct launch
-  (users may need right-click Open, System Settings, or `xattr`). At this
-  snapshot the ruleset is not applied yet (post-merge bootstrap pending).
+  clean `release` checkout whose HEAD equals `origin/release` and whose
+  content/tree matches `origin/main`. Promotion is a `main → release` pull
+  request merged with a merge commit (not squash or rebase); all changes land
+  on `main` first and nothing updates `release` directly. `main` is never a
+  packaging branch and release-only commits are forbidden; release-related
+  changes (tooling, docs/skills, version and changelog updates) must also land
+  on `main` first and are promoted only through that PR flow. The
+  `release-promotion-source` workflow runs on `pull_request` to `release`,
+  verifies PR provenance (same-repository `main` head equals current
+  `origin/main`), and checks that `release` has no content changes outside
+  `main` since the merge-base; it only checks and never builds or publishes.
+  Releases are distributed through GitHub Releases only (no App Store,
+  TestFlight, or Apple-hosted distribution). The script verifies the active
+  release-branch ruleset (merge-only `pull_request` rule, required
+  `release-promotion-source` check from GitHub Actions integration id 15368,
+  active enforcement, empty bypass actors, no required linear history),
+  content/tree equality, matching/newer versions and `CHANGELOG.md` notes, the
+  updater minisign key, and duplicate release/draft/tag conflicts by commit
+  SHA, then builds unsigned (or Tauri default ad-hoc) `.app`/DMG/updater
+  artifacts, generates `latest.json`, and creates a **draft** only. GitHub
+  enforced the required PR check when the promotion PR merged; the post-merge
+  script does not look for a check run on the release merge SHA. No Apple
+  Developer ID signing or notarization is required or performed; Gatekeeper
+  may warn or block the first direct launch (users may need right-click Open,
+  System Settings, or `xattr`). At this snapshot `release` is protected and
+  0.2.0 is released; the live ruleset still needs its rollout update to the
+  template (merge-only allowed merge methods and removal of
+  `required_linear_history`) before this change can be promoted through the
+  PR flow.
 - The Rust host runs the `colima` CLI in blocking child processes; the UI never
   spawns processes or touches the filesystem directly. Its only JS plugin calls
   are the updater/process APIs in `useAppUpdater`.
@@ -195,16 +207,19 @@ code if it differs, then fix the docs in the same change.
   public key and `requireSignedVersion: true`; never commit or print
   `~/.tauri/colima-manager.key`. 0.2.0 is the first updater-capable version;
   0.1.0 must be installed manually.
-- **Releases are manual, local, exact-mirror, and draft-first.** Only a clean
-  `release` at the same SHA as `main` and `origin/release` may be released; no
-  release-only commits. Release-related changes (tooling, docs/skills,
-  version/changelog) land on `main` first and are fast-forwarded to `release`
-  through the exact mirror. Never weaken/bypass the `release-promotion-source`
-  check, release ruleset, version/changelog, updater-signing, or
-  duplicate-by-SHA guards. `pnpm release:macos` creates a draft only. GitHub
-  Releases is the only distribution channel; local app/DMG builds are unsigned
-  or Tauri default ad-hoc (Gatekeeper may warn on first launch), and the
-  ruleset bootstrap is still pending at this snapshot.
+- **Releases are manual, local, PR-gated content-mirror, and draft-first.**
+  Only a clean `release` whose HEAD equals `origin/release` and whose tree
+  equals `origin/main` may be released; no release-only commits and never a
+  direct update to `release`. Release-related changes (tooling,
+  docs/skills, version/changelog) land on `main` first and are promoted with a
+  `main → release` PR merged with a merge commit (SHAs legitimately differ).
+  Never weaken/bypass the `release-promotion-source` check, release ruleset,
+  version/changelog, updater-signing, or duplicate-by-SHA guards.
+  `pnpm release:macos` creates a draft only. GitHub Releases is the only
+  distribution channel; local app/DMG builds are unsigned or Tauri default
+  ad-hoc (Gatekeeper may warn on first launch). At this snapshot `release` is
+  protected and 0.2.0 is released; the live ruleset still needs its rollout
+  update (merge-only allowed methods, no `required_linear_history`).
 - **Startup follows the persisted preference.** The first run always shows the
   window and writes a `first-run-complete` marker; later runs show it only when
   `open_window_at_launch` is true (default false). Load and save through
@@ -489,27 +504,32 @@ code if it differs, then fix the docs in the same change.
    `scripts/release-macos.mjs`, and tests in
    `scripts/release-lib.node-test.mjs`; the ruleset template is
    `scripts/release-branch-ruleset.json`.
-2. Preserve the policy: only a clean `release` checkout at the same SHA as
-   `origin/main` and `origin/release`; a successful `release-promotion-source`
-   GitHub Actions check (integration id 15368) on HEAD; every template
-   protection in an actively enforced ruleset with empty bypass actors;
-   agreeing version greater than the highest published; matching non-empty
-   `CHANGELOG.md` notes; updater minisign signing preflight only (no Apple
-   Developer ID or notarization); GitHub Releases only, with unsigned (or
-   Tauri default ad-hoc) app/DMG artifacts and the Gatekeeper caveat;
-   duplicate detection by commit SHA (published releases, drafts, and all
-   repository tags at HEAD); draft-only creation; no
-   force/delete/overwrite/publish. Keep `--dry-run` read-only.
-3. The guard workflow runs only on pushes to `main`, has read-only contents
-   permissions, no secrets, no build/publish logic, and its required job/check
-   name must stay `release-promotion-source`. Land release-related changes on
-   `main` first and fast-forward `release` through the exact mirror; keep the
-   ruleset requirements aligned (no bypass actors).
+2. Preserve the policy: only a clean `release` checkout whose HEAD equals
+   `origin/release` and whose content/tree equals `origin/main`; a
+   `main → release` PR merged with a merge commit (not squash/rebase); the
+   required `release-promotion-source` GitHub Actions check (integration id 15368) enforced on the PR; every template protection in an actively
+   enforced ruleset with empty bypass actors (including a merge-only
+   `pull_request` rule and no `required_linear_history`); agreeing version
+   greater than the highest published; matching non-empty `CHANGELOG.md`
+   notes; updater minisign signing preflight only (no Apple Developer ID or
+   notarization); GitHub Releases only, with unsigned (or Tauri default
+   ad-hoc) app/DMG artifacts and the Gatekeeper caveat; duplicate detection by
+   commit SHA (published releases, drafts, and all repository tags at HEAD);
+   draft-only creation; no force/delete/overwrite/publish. Keep `--dry-run`
+   read-only.
+3. The guard workflow runs only on `pull_request` targeting `release`, has
+   read-only contents permissions, no secrets, no build/publish logic, and its
+   required job/check name must stay `release-promotion-source`. Land
+   release-related changes on `main` first, then promote through a
+   `main → release` PR merged with a merge commit; keep the ruleset
+   requirements aligned (no bypass actors).
 4. Add Node tests for each guard and run `pnpm test:release` (also part of
-   `pnpm verify`). After bootstrap, `pnpm release:macos --dry-run` is the
-   read-only preflight. The ruleset bootstrap is pending at this snapshot:
-   wait for the successful check on `main`, fast-forward `release`, apply the
-   ruleset, and verify the effective release rules.
+   `pnpm verify`). After the ruleset rollout, `pnpm release:macos --dry-run` is
+   the read-only preflight. At this snapshot `release` is protected and 0.2.0
+   is released, but the live ruleset still needs its rollout update to
+   merge-only allowed methods and no `required_linear_history`; apply
+   `scripts/release-branch-ruleset.json`, verify the effective rules, land
+   this change on `main`, and promote it through a `main → release` PR.
 5. Never print or commit the updater key. Update
    [development.md](development.md), [architecture.md](architecture.md),
    `AGENTS.md`, and `.skills/publish-release/` when the process changes.
@@ -547,11 +567,12 @@ code if it differs, then fix the docs in the same change.
 - **Never publish a release** or change a draft to public without explicit user
   confirmation. Follow the `.skills/publish-release/` skill.
 - **Do not bypass release governance.** Release only from a clean `release`
-  branch at the same SHA as `main`, after its `release-promotion-source` check
-  and the release ruleset pass. Never add release-only commits, weaken/bypass
-  the check or ruleset, version/changelog, updater-signing, or duplicate-by-SHA
-  guards, reuse a commit/tag, or publish automatically. Never print or commit
-  the updater private key.
+  branch whose content matches `main`, after a `main → release` PR passed the
+  `release-promotion-source` check and the active release ruleset (merge
+  commit only). Never add release-only commits, update `release` directly,
+  weaken/bypass the check or ruleset, version/changelog, updater-signing, or
+  duplicate-by-SHA guards, reuse a commit/tag, or publish automatically. Never
+  print or commit the updater private key.
 - **Never commit `audit/`.** It exists only locally and is ignored by git. Do
   not quote private review notes in public docs, commits, or PRs. If the folder
   is present, update `audit/progress.md` as work on its items progresses, but
@@ -616,12 +637,13 @@ Before handing work back:
       Colima operation is busy. The updater key stays outside the repo, and no
       end-to-end update was claimed without a published newer release with a
       valid updater minisign signature.
-- [ ] For release tooling/ruleset changes, the exact-mirror policy, main-only
-      promotion check, ruleset gate, version/changelog, updater signing,
+- [ ] For release tooling/ruleset changes, the PR-gated content-mirror
+      policy, merge-commit promotion PR check, merge-only ruleset gate
+      (no required linear history), version/changelog, updater signing,
       duplicate-by-SHA, and draft-only rules remain; GitHub Releases is the
       only distribution channel and unsigned (or Tauri ad-hoc) builds are
-      expected; `pnpm test:release` passes. The ruleset bootstrap is documented
-      as pending until actually applied.
+      expected; `pnpm test:release` passes. Any pending live-ruleset rollout
+      is documented rather than claimed as applied.
 - [ ] Affected docs under `docs/` are updated, along with `AGENTS.md` if rules
       or commands changed.
 - [ ] No generated files, secrets, or `audit/` contents are staged/committed.

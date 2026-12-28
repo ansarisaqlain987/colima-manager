@@ -96,30 +96,42 @@ belongs, and what to run after making a change.
   context name, kubeconfig path, version, port, and warnings for missing
   kubeconfig or `kubectl`, with a `kubectl` PATH-existence check and Kubernetes
   start-failure guidance.
-- **Releases are manual, local macOS releases** from the `release` branch only,
-  distributed through GitHub Releases only. There is no App Store, TestFlight,
-  or Apple-hosted distribution. `release` is an exact fast-forward mirror of
-  `main` (same commit SHA); every change lands on `main` first, including
-  release tooling, docs/skills, and version/changelog updates. `main` is never
-  a packaging branch, and release-only commits are forbidden. There is no CI
-  release workflow; `.github/workflows/release-promotion-guard.yml` runs only
-  on pushes to `main` and supplies the required `release-promotion-source`
-  check. `pnpm release:macos` requires the successful latest
-  `release-promotion-source` check from GitHub Actions (integration id 15368)
-  on HEAD and the active release-branch ruleset (every template protection,
-  active enforcement, empty bypass actors), agreeing versions plus a newer
-  version and matching `CHANGELOG.md` notes, the updater minisign key
-  (`TAURI_SIGNING_PRIVATE_KEY`, default `~/.tauri/colima-manager.key`), and no
-  existing release, draft, or repository tag at the same commit SHA. It builds
-  the unsigned (or Tauri default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`,
-  and `latest.json`, then creates a **draft** only. No Apple Developer ID
-  signing or notarization is required or performed. Gatekeeper may warn or
-  block the first direct launch; users may need to right-click Open, approve
-  the app in System Settings, or clear the quarantine attribute with `xattr`.
-  There is no auto publish. At this snapshot the ruleset is not applied yet
-  (post-merge bootstrap pending): after merge, wait for the guard check on
-  `main`, fast-forward `release` to that SHA, then apply and verify the ruleset.
-- Rust (61), Vitest (125), and Node release-guard (39) tests, including a shared
+- **Releases are manual, local macOS releases from a PR-gated content-mirror
+  `release` branch**, distributed through GitHub Releases only. There is no
+  App Store, TestFlight, or Apple-hosted distribution. Every change lands on
+  `main` first, including release tooling, docs/skills, and version/changelog
+  updates; `main` is never a packaging branch, release-only commits are
+  forbidden, and nothing updates `release` directly. A promotion is a
+  `main → release` pull request merged with a merge commit (not squash or
+  rebase): release SHAs legitimately differ from `main`, while the release
+  content/tree must equal `main`'s tree at promotion time.
+  `.github/workflows/release-promotion-guard.yml` runs only on pull requests
+  targeting `release`, with read-only contents permission, no secrets, and no
+  build/publish steps. Its `release-promotion-source` check requires this
+  repository's `main` head to equal the current `origin/main` and verifies
+  that `origin/release` has no content changes outside `main` since the
+  merge-base. The active ruleset requires that GitHub Actions check
+  (integration id 15368), a merge-only `pull_request` rule, signed commits,
+  deletion/non-fast-forward protection, active enforcement, and empty bypass
+  actors; linear history is not required. GitHub enforces the required check
+  when the PR merges. `pnpm release:macos` requires a clean `release` checkout
+  whose HEAD equals `origin/release` and whose tree matches `origin/main`, the
+  active ruleset (it does not look for a check run on the release merge SHA),
+  agreeing versions with a newer version and matching `CHANGELOG.md` notes,
+  the updater minisign key (`TAURI_SIGNING_PRIVATE_KEY`, default
+  `~/.tauri/colima-manager.key`), and no existing release, draft, or
+  repository tag at the same commit SHA. It builds the unsigned (or Tauri
+  default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`, then
+  creates a **draft** only. No Apple Developer ID signing or notarization is
+  required or performed. Gatekeeper may warn or block the first direct launch;
+  users may need to right-click Open, approve the app in System Settings, or
+  clear the quarantine attribute with `xattr`. There is no auto publish. At
+  this snapshot `release` is protected and 0.2.0 is released; the live ruleset
+  still needs its rollout update to the template (merge-only
+  `allowed_merge_methods` and removal of `required_linear_history`). Land this
+  change on `main`, apply the updated template, then promote it through a
+  `main → release` PR merged with a merge commit.
+- Rust (61), Vitest (125), and Node release-guard (43) tests, including a shared
   Rust↔TypeScript status fixture, run through `pnpm verify`. See
   [development.md](development.md#testing).
 

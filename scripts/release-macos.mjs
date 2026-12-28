@@ -61,11 +61,16 @@ Options:
 Required state:
   - macOS, CI unset, clean worktree, current branch exactly "release"
     (main is never a packaging branch)
-  - HEAD == origin/main == origin/release (an exact fast-forward mirror)
+  - local HEAD == origin/release and the release content/tree matches
+    origin/main (a PR-gated content mirror; main and release SHAs legitimately
+    differ because release receives a merge commit)
   - active release-branch ruleset with all template protections, active
-    enforcement, and no bypass actors, requiring "${PROMOTION_CHECK_NAME}" from
-    GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}), and a
-    successful check run on HEAD
+    enforcement, no bypass actors, a merge-only pull_request rule, and the
+    required "${PROMOTION_CHECK_NAME}" check from GitHub Actions
+    (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID})
+  - the required check was enforced by GitHub when the main→release PR was
+    merged; this post-merge guard verifies the active ruleset and content, not
+    a check run on the release merge SHA
   - package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json agree on a
     version greater than the highest published release
   - a non-empty CHANGELOG.md section for that version
@@ -161,6 +166,7 @@ function readGitState() {
     branch: runCommand('git', ['branch', '--show-current']).stdout.trim(),
     worktreeStatus: runCommand('git', ['status', '--porcelain', '--untracked-files=all']).stdout,
     headSha: runCommand('git', ['rev-parse', 'HEAD']).stdout.trim(),
+    headTreeSha: runCommand('git', ['rev-parse', 'HEAD^{tree}']).stdout.trim(),
   };
 }
 
@@ -179,17 +185,21 @@ function getRepositorySlug() {
   return parsed.nameWithOwner;
 }
 
-function getBranchHeadSha(branch) {
+function getBranchState(branch) {
   let branchData;
   try {
     branchData = ghApiJson(apiPath(`branches/${encodeURIComponent(branch)}`));
   } catch (error) {
     throw new Error(
-      `Could not read origin/${branch} via gh api. If origin/${branch} is missing, finish the ` +
-        `release-branch bootstrap first. Check gh auth status and network access.\n${error.message}`,
+      `Could not read origin/${branch} via gh api. If origin/${branch} is missing, apply the release-branch ` +
+        `ruleset template and complete the PR-gated promotion setup first. Check gh auth status and network ` +
+        `access.\n${error.message}`,
     );
   }
-  return isFullCommitSha(branchData?.commit?.sha) ? branchData.commit.sha : null;
+  return {
+    sha: isFullCommitSha(branchData?.commit?.sha) ? branchData.commit.sha : null,
+    treeSha: isFullCommitSha(branchData?.commit?.commit?.tree?.sha) ? branchData.commit.commit.tree.sha : null,
+  };
 }
 
 function listBranchRules() {
@@ -208,8 +218,7 @@ function fetchRulesetDetails(rules) {
         .map((rule) => rule?.ruleset_id)
         .filter(
           (id) =>
-            (typeof id === 'number' && Number.isInteger(id) && id > 0) ||
-            (typeof id === 'string' && id.trim() !== ''),
+            (typeof id === 'number' && Number.isInteger(id) && id > 0) || (typeof id === 'string' && id.trim() !== ''),
         ),
     ),
   ];
@@ -224,14 +233,6 @@ function fetchRulesetDetails(rules) {
       );
     }
   });
-}
-
-function listCheckRuns(sha) {
-  const pages = ghApiJson(apiPath(`commits/${sha}/check-runs?per_page=100`), {
-    paginate: true,
-    slurp: true,
-  });
-  return flattenSlurpedPages(pages, 'check_runs');
 }
 
 function listReleases() {
@@ -272,23 +273,25 @@ function resolveCommitish(ref) {
 }
 
 async function runRemoteGuards({ gitState, repository, version }) {
-  const mainSha = getBranchHeadSha(MAIN_BRANCH);
-  const releaseSha = getBranchHeadSha(RELEASE_BRANCH);
+  const main = getBranchState(MAIN_BRANCH);
+  const release = getBranchState(RELEASE_BRANCH);
   const source = evaluateReleaseSource({
     ciSet: ciIsSet(),
     branch: gitState.branch,
     worktreeStatus: gitState.worktreeStatus,
     repository,
     headSha: gitState.headSha,
-    mainSha,
-    releaseSha,
+    mainSha: main.sha,
+    releaseSha: release.sha,
+    headTreeSha: gitState.headTreeSha,
+    mainTreeSha: main.treeSha,
+    releaseTreeSha: release.treeSha,
   });
   if (!source.ok) return { ok: false, problems: source.problems, source };
 
   const rules = listBranchRules();
   const rulesets = fetchRulesetDetails(rules);
-  const checkRuns = listCheckRuns(gitState.headSha);
-  const gate = evaluatePromotionGate({ headSha: gitState.headSha, rules, rulesets, checkRuns });
+  const gate = evaluatePromotionGate({ rules, rulesets });
   const releases = listReleases();
   const tags = listTags();
   const versionOrder = evaluateVersionOrder({ version, releases });
@@ -554,6 +557,9 @@ async function main(options) {
   if (process.platform !== 'darwin') block(['release:macos only runs locally on macOS.']);
 
   const gitState = readGitState();
+  // This local-only preflight stops dirty or wrong-branch checkouts before any
+  // remote work. runRemoteGuards below replaces these local placeholders with
+  // the actual origin/main and origin/release SHAs and tree SHAs from gh api.
   const localSource = evaluateReleaseSource({
     ciSet: ciIsSet(),
     branch: gitState.branch,
@@ -562,6 +568,9 @@ async function main(options) {
     headSha: gitState.headSha,
     mainSha: gitState.headSha,
     releaseSha: gitState.headSha,
+    headTreeSha: gitState.headTreeSha,
+    mainTreeSha: gitState.headTreeSha,
+    releaseTreeSha: gitState.headTreeSha,
   });
   if (!localSource.ok) block(localSource.problems);
 
