@@ -16,9 +16,9 @@ export const UNSIGNED_RELEASE_WARNING =
 export const REQUIRED_RELEASE_RULE_TYPES = Object.freeze([
   'deletion',
   'non_fast_forward',
-  'required_linear_history',
   'required_signatures',
   'required_status_checks',
+  'pull_request',
 ]);
 
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -303,6 +303,9 @@ export function evaluateReleaseSource({
   headSha,
   mainSha,
   releaseSha,
+  headTreeSha,
+  mainTreeSha,
+  releaseTreeSha,
   expectedRepository = REPOSITORY,
   expectedBranch = RELEASE_BRANCH,
 }) {
@@ -316,7 +319,8 @@ export function evaluateReleaseSource({
   if (branch !== expectedBranch) {
     problems.push(
       `Current branch is ${JSON.stringify(branch ?? '')}; releases may only run from "${expectedBranch}". ` +
-        `Switch to the clean ${expectedBranch} branch that exactly mirrors main.`,
+        `Switch to the clean ${expectedBranch} branch whose content matches main: promote via a main→release PR ` +
+        'merged with a merge commit.',
     );
   }
   if (typeof worktreeStatus !== 'string' || worktreeStatus.trim() !== '') {
@@ -331,25 +335,26 @@ export function evaluateReleaseSource({
   if (!isFullCommitSha(headSha)) problems.push('Could not determine the full local HEAD commit SHA.');
   if (!isFullCommitSha(mainSha)) problems.push('Could not determine the origin/main HEAD commit SHA.');
   if (!isFullCommitSha(releaseSha)) problems.push(`Could not determine the origin/${expectedBranch} HEAD commit SHA.`);
+  if (!isFullCommitSha(headTreeSha)) problems.push('Could not determine the full local HEAD tree SHA.');
+  if (!isFullCommitSha(mainTreeSha)) problems.push('Could not determine the full origin/main tree SHA.');
+  if (!isFullCommitSha(releaseTreeSha)) {
+    problems.push(`Could not determine the full origin/${expectedBranch} tree SHA.`);
+  }
 
-  if ([headSha, mainSha, releaseSha].every(isFullCommitSha)) {
-    if (releaseSha !== mainSha) {
+  if ([headSha, releaseSha].every(isFullCommitSha) && headSha !== releaseSha) {
+    problems.push(
+      `Local HEAD (${headSha}) is not origin/${expectedBranch} (${releaseSha}). ` +
+        `Fetch and check out ${expectedBranch} at the exact remote commit; if main has new content, promote it via a ` +
+        'main→release PR merged with a merge commit first.',
+    );
+  }
+
+  if ([headTreeSha, mainTreeSha, releaseTreeSha].every(isFullCommitSha)) {
+    if (headTreeSha !== mainTreeSha || releaseTreeSha !== mainTreeSha) {
       problems.push(
-        `origin/${expectedBranch} (${releaseSha}) is not origin/main (${mainSha}). ` +
-          `${expectedBranch} must be an exact fast-forward mirror of main: promote the commit via main first, ` +
-          `then fast-forward ${expectedBranch} to that same commit.`,
-      );
-    }
-    if (headSha !== mainSha) {
-      problems.push(
-        `Local HEAD (${headSha}) is not origin/main (${mainSha}). Promote this commit to main first, ` +
-          `then fast-forward ${expectedBranch} to main's commit.`,
-      );
-    }
-    if (headSha !== releaseSha) {
-      problems.push(
-        `Local HEAD (${headSha}) is not origin/${expectedBranch} (${releaseSha}). ` +
-          `Check out the ${expectedBranch} branch at the exact remote commit (the same SHA as main).`,
+        `${expectedBranch} content differs from main: origin/${expectedBranch} tree ${releaseTreeSha}, local HEAD ` +
+          `tree ${headTreeSha}, origin/main tree ${mainTreeSha}. Promote via a main→release PR merged with a merge ` +
+          `commit, then check out the promoted ${expectedBranch} branch.`,
       );
     }
   }
@@ -357,23 +362,48 @@ export function evaluateReleaseSource({
   return { ok: problems.length === 0, problems };
 }
 
-export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rulesets = [] }) {
-  if (!isFullCommitSha(headSha)) throw new TypeError('evaluatePromotionGate requires a full commit SHA.');
-  const problems = [];
-  const effectiveRules = (Array.isArray(rules) ? rules : []).filter(
-    (rule) => rule && typeof rule === 'object',
+function validateMergeOnlyPullRequestRule(rule, source, problems) {
+  const methods = rule?.parameters?.allowed_merge_methods;
+  const mergeOnly = Array.isArray(methods) && methods.length === 1 && methods[0] === 'merge';
+  if (mergeOnly) return;
+
+  problems.push(
+    `The ${source} "pull_request" rule on ${RELEASE_BRANCH} must set allowed_merge_methods to exactly ` +
+      `["merge"] (merge commits only); got ` +
+      `${methods === undefined ? 'no allowed_merge_methods value' : JSON.stringify(methods)}. ` +
+      `Remove squash and rebase from scripts/release-branch-ruleset.json and apply the updated template to ` +
+      `${RELEASE_BRANCH}.`,
   );
+}
+
+export function evaluatePromotionGate({ rules = [], rulesets = [] } = {}) {
+  const problems = [];
+  const effectiveRules = (Array.isArray(rules) ? rules : []).filter((rule) => rule && typeof rule === 'object');
   const rulesetDetails = (Array.isArray(rulesets) ? rulesets : []).filter(
     (ruleset) => ruleset && typeof ruleset === 'object',
   );
   const ruleTypes = new Set(effectiveRules.map((rule) => rule.type));
 
   for (const type of REQUIRED_RELEASE_RULE_TYPES) {
-    if (type === 'required_status_checks' || ruleTypes.has(type)) continue;
+    if (ruleTypes.has(type)) continue;
+    if (type === 'required_status_checks') continue;
     problems.push(
       `The ${RELEASE_BRANCH} branch rules are missing the "${type}" protection required by ` +
-        'scripts/release-branch-ruleset.json. Apply the complete ruleset template instead of a partial one.',
+        'scripts/release-branch-ruleset.json. Apply the complete PR-gated content-mirror ruleset template ' +
+        '(main→release pull requests, merge-only, no required linear history) instead of a partial one.',
     );
+  }
+
+  if (ruleTypes.has('required_linear_history')) {
+    problems.push(
+      `The ${RELEASE_BRANCH} branch rules still require linear history. PR-gated content-mirror promotion ` +
+        'requires main→release pull requests to be merged with merge commits; remove required_linear_history from ' +
+        'scripts/release-branch-ruleset.json and apply the updated template.',
+    );
+  }
+
+  for (const rule of effectiveRules) {
+    if (rule.type === 'pull_request') validateMergeOnlyPullRequestRule(rule, 'effective', problems);
   }
 
   const requiredEntries = [];
@@ -388,10 +418,10 @@ export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rul
 
   if (!ruleTypes.has('required_status_checks') || requiredEntries.length === 0) {
     problems.push(
-      `The ${RELEASE_BRANCH} branch is not yet protected by a ruleset that requires the ` +
-        `"${PROMOTION_CHECK_NAME}" check. Finish the release-branch bootstrap first: push the commit to main so ` +
-        "the Release Promotion Guard runs, fast-forward release to main's SHA, then apply the Release Branch " +
-        `Ruleset requiring "${PROMOTION_CHECK_NAME}" from GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}).`,
+      `The ${RELEASE_BRANCH} branch is not protected by a ruleset that requires the ` +
+        `"${PROMOTION_CHECK_NAME}" check from GitHub Actions (integration_id ${GITHUB_ACTIONS_INTEGRATION_ID}). ` +
+        `Apply the PR-gated content-mirror ruleset template (scripts/release-branch-ruleset.json) to ` +
+        `${RELEASE_BRANCH}; it requires a main→release pull request, merge-only merging, and this required check.`,
     );
   }
 
@@ -461,13 +491,9 @@ export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rul
       );
     }
     if (ruleset.target !== 'branch') {
-      problems.push(
-        `The release ruleset ${label} targets ${JSON.stringify(ruleset.target)} instead of "branch".`,
-      );
+      problems.push(`The release ruleset ${label} targets ${JSON.stringify(ruleset.target)} instead of "branch".`);
     }
-    const detailTypes = new Set(
-      (Array.isArray(ruleset.rules) ? ruleset.rules : []).map((rule) => rule?.type),
-    );
+    const detailTypes = new Set((Array.isArray(ruleset.rules) ? ruleset.rules : []).map((rule) => rule?.type));
     for (const type of types) {
       if (!detailTypes.has(type)) {
         problems.push(
@@ -476,33 +502,12 @@ export function evaluatePromotionGate({ headSha, rules = [], checkRuns = [], rul
         );
       }
     }
+    for (const rule of Array.isArray(ruleset.rules) ? ruleset.rules : []) {
+      if (rule?.type === 'pull_request') validateMergeOnlyPullRequestRule(rule, `ruleset ${label}`, problems);
+    }
   }
 
-  const actionRuns = (Array.isArray(checkRuns) ? checkRuns : [])
-    .filter(
-      (run) =>
-        run?.name === PROMOTION_CHECK_NAME &&
-        run?.head_sha === headSha &&
-        run?.app?.id === GITHUB_ACTIONS_INTEGRATION_ID,
-    )
-    .sort((left, right) => Number(right.id ?? 0) - Number(left.id ?? 0));
-  const latestCheckRun = actionRuns[0] ?? null;
-
-  if (!latestCheckRun) {
-    problems.push(
-      `No "${PROMOTION_CHECK_NAME}" check run from GitHub Actions was found for ${headSha}. ` +
-        'Push this exact commit to main and wait for the Release Promotion Guard workflow to succeed; ' +
-        'if it was just pushed, the bootstrap/check may still be pending.',
-    );
-  } else if (latestCheckRun.status !== 'completed' || latestCheckRun.conclusion !== 'success') {
-    problems.push(
-      `The latest "${PROMOTION_CHECK_NAME}" check run for ${headSha} is ` +
-        `${latestCheckRun.status ?? 'unknown'}${latestCheckRun.conclusion ? `/${latestCheckRun.conclusion}` : ''}, ` +
-        'not completed/success. Wait for it to pass or fix the guard before releasing.',
-    );
-  }
-
-  return { ok: problems.length === 0, problems, latestCheckRun };
+  return { ok: problems.length === 0, problems };
 }
 
 export function withoutAppleSigningEnvironment(env = {}) {
@@ -551,7 +556,7 @@ export function formatReleasePlan({
   return [
     'Colima Manager release preflight',
     `  repository:   ${repository}`,
-    `  source:       ${releaseBranch} at ${headSha} (clean; equals origin/${releaseBranch} and origin/main)`,
+    `  source:       ${releaseBranch} at ${headSha} (clean; equals origin/${releaseBranch}; content/tree matches origin/main; SHAs may differ)`,
     `  version:      ${version} (package.json, Cargo.toml and tauri.conf.json agree)`,
     latestPublished === null
       ? '  published:    no published release yet'
@@ -559,8 +564,8 @@ export function formatReleasePlan({
     `  tag:          ${version}`,
     `  arch:         ${nodeArch} -> ${arch}`,
     `  notes:        CHANGELOG.md [${version}] (${notes.length} characters)`,
-    `  promotion:    ${PROMOTION_CHECK_NAME} from GitHub Actions succeeded on HEAD`,
-    '  ruleset:      active release-branch protections verified, including the required check; no bypass actors',
+    `  promotion:    active release ruleset requires a main→release PR and the ${PROMOTION_CHECK_NAME} check; merge commits only`,
+    '  ruleset:      active release-branch protections verified (merge-only pull_request, required check from GitHub Actions); no bypass actors',
     '  distribution: GitHub Releases only; no App Store, TestFlight, or Apple-hosted distribution',
     '  app signing:  unsigned or Tauri default ad-hoc; no Apple Developer ID or notarization',
     `  updater key:  ${
@@ -577,11 +582,7 @@ export function formatReleasePlan({
 
 export function redactSecrets(text, secrets = []) {
   const values = [
-    ...new Set(
-      (Array.isArray(secrets) ? secrets : []).filter(
-        (value) => typeof value === 'string' && value !== '',
-      ),
-    ),
+    ...new Set((Array.isArray(secrets) ? secrets : []).filter((value) => typeof value === 'string' && value !== '')),
   ].sort((left, right) => right.length - left.length);
   let redacted = String(text);
   for (const value of values) redacted = redacted.split(value).join('[REDACTED]');

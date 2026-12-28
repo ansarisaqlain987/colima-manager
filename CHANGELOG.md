@@ -8,6 +8,25 @@ Release tooling reads the section whose heading matches the version in
 `package.json` and requires non-empty notes. For each new release, add a
 versioned heading such as `## [0.2.0] - 2026-12-26`.
 
+## [Unreleased]
+
+### Changed
+
+- Release promotion is now a PR-gated content mirror rather than an exact-SHA
+  mirror. A `main → release` pull request must pass the
+  `release-promotion-source` check and be merged with a merge commit; the
+  release tree must equal `main`'s tree at promotion time while SHAs
+  legitimately differ. All changes land on `main` first and nothing updates
+  `release` directly. The `pull_request` guard verifies same-repository
+  `main → release` provenance, the current `origin/main` head, and
+  merge-base content equality. The release ruleset template adds a merge-only
+  `pull_request` rule and removes `required_linear_history`; the release
+  script validates active ruleset and content/tree equality instead of a
+  check run on the release merge SHA, while keeping its version/changelog,
+  updater-signing, duplicate-by-SHA, and draft-only guards. The live `release`
+  ruleset must be updated from the template (merge-only allowed merge
+  methods, no required linear history) before promoting this change.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

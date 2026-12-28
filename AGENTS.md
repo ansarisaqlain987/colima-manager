@@ -96,24 +96,33 @@ use it as source material for tracked documentation.
   registered in `lib.rs`. The updater private key is local at
   `~/.tauri/colima-manager.key` and never belongs in the repo/CI. **0.2.0 is the
   first updater-capable release; 0.1.0 needs a manual DMG install.**
-- **Releases are manual, local-only GitHub Releases.** GitHub Releases is the
-  only distribution channel: there is no App Store, TestFlight, or
-  Apple-hosted distribution. `pnpm release:macos` runs
-  `scripts/release-macos.mjs` from a clean checkout on the `release` branch,
-  which must exactly mirror `main` (same SHA; land every change on `main`
-  first). `main` is never a packaging branch, and release-only commits are
-  forbidden. Release-related changes (release tooling, release docs/skills,
-  version and changelog updates) must also land on `main` first and reach
-  `release` only through the exact mirror. There is no CI release build;
-  `.github/workflows/release-promotion-guard.yml` only creates the
-  `release-promotion-source` check on pushes to `main`. The script requires a
-  successful latest `release-promotion-source` check from GitHub Actions
-  (integration id 15368) on HEAD and the active
-  `scripts/release-branch-ruleset.json` ruleset (all template protections,
-  including the required check; active enforcement and empty bypass actors),
-  a newer version with matching `CHANGELOG.md` notes, the
-  updater minisign key
-  (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
+- **Releases are manual, local-only GitHub Releases, promoted through a
+  PR-gated content mirror.** GitHub Releases is the only distribution channel:
+  there is no App Store, TestFlight, or Apple-hosted distribution. All changes
+  land on `main` first, including release tooling, docs/skills, and version
+  and changelog updates; `main` is never a packaging branch, release-only
+  commits are forbidden, and nothing updates `release` directly. A promotion
+  is a `main → release` pull request merged with a **merge commit** (not
+  squash or rebase), so the `release` merge-commit SHA legitimately differs
+  from `main`; the `release` content/tree must equal `main`'s tree at
+  promotion time. `pnpm release:macos` runs `scripts/release-macos.mjs` from a
+  clean `release` checkout whose HEAD equals `origin/release` and whose tree
+  equals `origin/main`'s tree.
+  `.github/workflows/release-promotion-guard.yml` runs only on pull requests
+  targeting `release` and supplies the required `release-promotion-source`
+  check. It verifies that the PR comes from this repository's `main` branch,
+  that its head SHA is the current `origin/main`, and that `origin/release`
+  has no content changes outside `main` since the merge-base. It has
+  read-only contents permissions, no secrets, and no build/publish steps. The
+  active `scripts/release-branch-ruleset.json` ruleset requires that check
+  from GitHub Actions (integration id 15368), a merge-only `pull_request`
+  rule, signed commits, deletion/non-fast-forward protection, active
+  enforcement, and empty bypass actors; it does not require linear history.
+  GitHub enforces the required PR check when the PR merges; the post-merge
+  release script verifies the active ruleset and content equality but does
+  not look for a check run on the release merge SHA. The script also requires
+  a newer version with matching `CHANGELOG.md` notes, the updater minisign
+  key (`TAURI_SIGNING_PRIVATE_KEY`, defaulting to
   `~/.tauri/colima-manager.key`), and no existing release, draft, or
   repository tag targeting the same commit SHA. It builds the unsigned (or
   Tauri default ad-hoc) `.app`, DMG, `.app.tar.gz`, `.sig`, and `latest.json`,
@@ -123,10 +132,11 @@ use it as source material for tracked documentation.
   are stripped from the build environment. Gatekeeper may warn or block the
   first direct launch; users may need to right-click Open, approve the app in
   System Settings, or clear the quarantine attribute with `xattr`. At this
-  snapshot the ruleset is not applied yet (`release` is unprotected): after
-  the feature merges to `main`, wait for the successful guard check,
-  fast-forward `release` to that same SHA, then apply
-  `scripts/release-branch-ruleset.json` to `release` and verify it.
+  snapshot `release` is protected and 0.2.0 is released. The live release
+  ruleset still needs its rollout update to match the template (merge-only
+  `allowed_merge_methods` and removal of `required_linear_history`); this
+  change must land on `main` and then be promoted to `release` through a
+  `main → release` PR merged with a merge commit under that updated ruleset.
 - When a guarded operation that runs finishes, Rust posts a notification only
   when `notifications_enabled` is true (default) and the main window is hidden
   or minimized, for both success and failure (`Colima <action> finished` /
@@ -197,7 +207,7 @@ Full flow: [`docs/architecture.md`](docs/architecture.md).
   fixtures.
 - `scripts/release-macos.mjs` — local release entry point (`pnpm release:macos`
   and `--dry-run`); `scripts/release-lib.mjs` — pure release guard and artifact
-  helpers; `scripts/release-lib.node-test.mjs` — 39 Node release tests;
+  helpers; `scripts/release-lib.node-test.mjs` — 43 Node release tests;
   `scripts/release-branch-ruleset.json` — release-branch ruleset template.
 - `CHANGELOG.md` — release notes source keyed by app version.
 - `src-tauri/src/lib.rs` — Tauri builder, commands, operation runner/guard,
@@ -254,10 +264,11 @@ Rules for new code:
   actions, inline errors, and install/restart disabled during busy Colima
   operations. Updates are minisign-signed via the updater public key in
   `tauri.conf.json`; the private key stays outside the repo.
-- Release only from the clean `release` branch at the same SHA as `main` using
-  `pnpm release:macos`; land release-related changes on `main` first, then
-  fast-forward `release` through the exact mirror. Keep it draft-only and never
-  bypass the promotion check, ruleset, version/changelog, updater-signing, or
+- Release only from the clean `release` branch using `pnpm release:macos`;
+  land release-related changes on `main` first, then promote via a
+  `main → release` pull request merged with a merge commit (never a direct
+  update, squash, or rebase). Keep it draft-only and never bypass the
+  promotion check, ruleset, version/changelog, updater-signing, or
   duplicate-by-SHA guards.
 - Use the shared `SelectedProfile` state for window and tray actions; never
   assume the default profile on a new command path. Profile-list parsing
@@ -327,7 +338,7 @@ The full command reference and post-change matrix are in
 - **Full CI equivalent:** `docker build --pull -t colima-manager-ci .` (requires Docker).
   Tauri CI is currently manual-only while its self-hosted runner is unavailable.
 - **Tests:** Vitest/RTL tests cover the frontend, Rust unit tests cover the
-  CLI/state logic, and 39 Node tests cover the release-guard library.
+  CLI/state logic, and 43 Node tests cover the release-guard library.
   `pnpm test`, `cargo test`, `pnpm test:release`, and `pnpm verify` run them.
   Add tests with logic changes and keep them in `pnpm verify`.
 - `pnpm lint:check` and `pnpm lint:fix` use the local Prettier devDependency. If
@@ -367,24 +378,29 @@ The full command reference and post-change matrix are in
   public key and `requireSignedVersion: true`, and never commit the private key
   (`~/.tauri/colima-manager.key`). 0.2.0 is the first updater-capable version;
   0.1.0 requires a manual DMG install.
-- **Releases stay manual, local, exact-mirror, and draft-first.** Only a clean
-  `release` checkout at the same SHA as `main` and `origin/release` may be
-  released; `main` is never a packaging branch and release-only commits are
-  forbidden. Release-related changes (release tooling, docs/skills,
-  version/changelog) must land on `main` first and are fast-forwarded to
-  `release` through the exact mirror. No CI release workflow or auto publish.
-  Run `pnpm release:macos` (never bypass its checks), which requires a
-  successful latest `release-promotion-source` check from GitHub Actions
-  (integration id 15368) on HEAD, the active release-branch ruleset (every
-  template protection, active enforcement, empty bypass actors),
+- **Releases stay manual, local, PR-gated content-mirror, and draft-first.**
+  Only a clean `release` checkout whose HEAD equals `origin/release` and whose
+  content/tree equals `origin/main` may be released; `main` never packages,
+  release-only commits are forbidden, and nothing updates `release` directly.
+  Land release-related changes (release tooling, docs/skills,
+  version/changelog) on `main` first, then promote them with a
+  `main → release` PR merged with a merge commit; SHAs legitimately differ.
+  No CI release build or auto publish exists. Run `pnpm release:macos` (never
+  bypass its checks), which verifies the active release-branch ruleset
+  (merge-only `pull_request` rule, required `release-promotion-source` check
+  from GitHub Actions integration id 15368, every other template protection,
+  active enforcement, empty bypass actors), content/tree equality,
   version/changelog agreement, the updater minisign key, and duplicate-by-SHA
-  protection (drafts and all tags at HEAD included), and creates a draft only.
-  GitHub Releases is the only distribution channel.
-  The app and DMG are unsigned or Tauri default ad-hoc; no Apple Developer ID
-  signing or notarization is used, and Gatekeeper may warn or block the first
-  direct launch. The ruleset is still pending post-merge bootstrap at this
-  snapshot: after merge, wait for the successful check on `main`, fast-forward
-  `release` to the same SHA, then apply and verify the ruleset.
+  protection (drafts and all tags at HEAD included), then creates a draft
+  only. GitHub enforced the required PR check when the promotion PR merged;
+  the post-merge script does not look for a check run on the release merge
+  SHA. GitHub Releases is the only distribution channel. The app and DMG are
+  unsigned or Tauri default ad-hoc; no Apple Developer ID signing or
+  notarization is used, and Gatekeeper may warn or block the first direct
+  launch. At this snapshot `release` is protected and 0.2.0 is released; the
+  live ruleset still needs its rollout update to the template (merge-only
+  allowed merge methods and no `required_linear_history`) before this change
+  can be promoted through the PR flow.
 - First launch always shows the main window. Subsequent launches show it only
   when `open_window_at_launch` is true (default false). Window close hides it;
   closing should not become an exit. Keep the main window `visible:false` and
@@ -440,11 +456,12 @@ The full command reference and post-change matrix are in
 - **Never publish a release** or make a draft public without explicit user
   confirmation; follow `.skills/publish-release/`.
 - **Do not bypass release governance.** Releases come only from `release`
-  after it exactly fast-forwards to a guarded `main` commit. Never add
-  release-only commits, weaken or bypass the promotion check, the release
-  ruleset, version/changelog, updater-signing, or duplicate-by-SHA guards,
-  reuse a commit/tag, or publish automatically. Never print or commit the
-  updater private key.
+  after a guarded `main` commit is promoted through a `main → release` PR
+  merged with a merge commit. Never add release-only commits, update `release`
+  directly, weaken or bypass the promotion check, the release ruleset,
+  version/changelog, updater-signing, or duplicate-by-SHA guards, reuse a
+  commit/tag, or publish automatically. Never print or commit the updater
+  private key.
 - **Never commit `audit/`**, paste its contents into public docs/commits/PRs, or
   reference private review findings from tracked files.
 - **Do not run state-changing Colima commands casually.** `colima start`,
@@ -472,10 +489,10 @@ The full command reference and post-change matrix are in
 
 Custom OpenCode skills live under `.skills/`. Load them with `skill` tool when their trigger condition is met.
 
-| Skill                              | Trigger                                                              | Key behavior                                                                                                                                                                                                                                                                                                            |
-| ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.skills/code-commit/`             | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks.                                                                                                                   |
-| `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                                                                                                                                                 |
-| `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                                                                                                                                        |
-| `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                                                                                                                                          |
-| `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Releases locally from exact-mirror `release` after the main-only `release-promotion-source` check and active ruleset pass; uses GitHub Releases only; creates a draft only, never publishes without separate explicit confirmation, and verifies the ruleset, version/changelog, updater signing, and duplicate-by-SHA. |
+| Skill                              | Trigger                                                              | Key behavior                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.skills/code-commit/`             | User explicitly says "commit", "stage and commit", etc.              | Stages only in-scope files and writes a Conventional Commit (`feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`). Never commits or pushes without an explicit request; never bypasses hooks.                                                                                                                                                                                           |
+| `.skills/pull-request/`            | User says "create a PR", "open pull request", etc.                   | Uses `gh`. Always targets `main`. Only open PRs count: update the body if one exists, ask if several; closed/merged PRs are not edited.                                                                                                                                                                                                                                                         |
+| `.skills/pull-request-review/`     | User asks to review a PR, a Copilot-style review, or a re-review     | Reads context and tests; posts a `COMMENT` review with evidence-backed path/line findings unless a local-only preview is requested. Never edits code or auto-runs the fix skill.                                                                                                                                                                                                                |
+| `.skills/pull-request-review-fix/` | User says "fix the review comments", "address review feedback", etc. | Reads existing PR review threads, applies focused fixes and checks, reports the mapping. Never re-runs review posting; no commit/push unless explicitly asked.                                                                                                                                                                                                                                  |
+| `.skills/publish-release/`         | User says "publish release", "create release", "draft release", etc. | Releases locally from PR-gated content-mirror `release` after a `main → release` PR passed the required `release-promotion-source` check and the active merge-only ruleset; uses GitHub Releases only; creates a draft only, never publishes without separate explicit confirmation, and verifies the ruleset, content/tree equality, version/changelog, updater signing, and duplicate-by-SHA. |

@@ -10,12 +10,17 @@ right-click Open, approve the app in System Settings, or clear the quarantine
 attribute with `xattr`.
 
 Releases are manual and local; there is no CI release build. The entry point is
-`pnpm release:macos` from a clean `release` checkout that exactly mirrors
-`main` (same commit SHA). Every change, including release tooling, docs/skills,
-and version and changelog updates, must land on `main` first; `main` is never a
-packaging branch, and release-only commits are forbidden. The main-push-only
-`release-promotion-source` check plus the active release-branch ruleset gate
-promotion.
+`pnpm release:macos` from a clean `release` checkout whose HEAD equals
+`origin/release` and whose content/tree matches `origin/main`. Promotion is a
+`main → release` pull request merged with a merge commit (not squash or
+rebase); `release` SHAs legitimately differ from `main`. Every change,
+including release tooling, docs/skills, and version and changelog updates,
+must land on `main` first; `main` is never a packaging branch, release-only
+commits are forbidden, and nothing updates `release` directly. The
+`pull_request` `release-promotion-source` check plus the active merge-only
+release-branch ruleset gate promotion. GitHub enforces that check when the PR
+merges; the post-merge script does not look for a check run on the release
+merge SHA.
 
 ## File Structure
 
@@ -36,11 +41,14 @@ promotion.
 ## What It Does
 
 1. Verifies macOS, Node 24, `gh` authentication, `CI` unset, a clean worktree on
-   `release`, and local HEAD == `origin/main` == `origin/release`.
-2. Requires the active release-branch ruleset and a successful latest
-   `release-promotion-source` check from GitHub Actions (integration id 15368)
-   on HEAD. `scripts/release-branch-ruleset.json` is the ruleset template and
-   requires that check.
+   `release`, local HEAD == `origin/release`, and local HEAD tree ==
+   `origin/main` tree (branch heads and trees come from `gh api branches/...`).
+2. Requires the active release-branch ruleset: a merge-only `pull_request` rule,
+   the required `release-promotion-source` check from GitHub Actions
+   (integration id 15368), no `required_linear_history`, active enforcement,
+   and empty bypass actors. `scripts/release-branch-ruleset.json` is the
+   ruleset template. It does not look for a check run on the release merge SHA;
+   GitHub enforced the required PR check when promotion merged.
 3. Confirms `package.json`, `src-tauri/Cargo.toml`, and
    `src-tauri/tauri.conf.json` agree, the version is greater than the highest
    published release, and `CHANGELOG.md` has a non-empty section for it.
@@ -65,14 +73,18 @@ promotion.
 9. Only after the user explicitly asks to publish does it run
    `gh release edit <version> --draft=false`.
 
-## Pending bootstrap
+## Rollout state
 
-At this snapshot the release ruleset has not been applied yet and `release` is
-currently unprotected. After this tooling merges to `main`, wait for the
-successful `release-promotion-source` check on that merge commit, fast-forward
-`release` to that same SHA while it is unprotected, then apply
-`scripts/release-branch-ruleset.json` and verify the `/rules/branches/release`
-endpoint. The exact commands and safeguards are in `SKILL.md`.
+At this snapshot `release` is protected and 0.2.0 is released. The live release
+ruleset still allows `merge`, `squash`, and `rebase` and still requires linear
+history, so it must be updated to match
+`scripts/release-branch-ruleset.json`: `allowed_merge_methods` exactly
+`["merge"]`, `required_linear_history` removed, and the
+`release-promotion-source` check from GitHub Actions (integration id 15368)
+kept. Land this change on `main`, update the existing ruleset from the
+template, verify `/rules/branches/release`, then promote `main` to `release`
+through a `main → release` PR merged with a merge commit that passes the
+required check. The exact commands and safeguards are in `SKILL.md`.
 
 ## Safety
 

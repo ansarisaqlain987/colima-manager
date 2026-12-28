@@ -16,13 +16,15 @@ intentionally removed; do not reintroduce a dispatchable release build.
 
 ## Non-negotiable policy
 
-- **Only `release` can be released.** `release` is an exact fast-forward mirror
-  of `main`: both branches have the same commit SHA. Land every change on `main`
-  first, wait for its `release-promotion-source` check, then fast-forward
-  `release` to that commit. Never add a release-only commit, PR, squash, merge,
-  or cherry-pick on `release`. Release-related changes (release tooling,
-  docs/skills, version and changelog updates) follow the same path: land on
-  `main` first, then promote through the exact mirror.
+- **Promote through a PR; only `release` can be released.** A promotion is a
+  `main → release` pull request merged with a **merge commit** (not squash or
+  rebase). It must pass the required `release-promotion-source` check and the
+  active release ruleset, including its merge-only `pull_request` rule. Land
+  every change on `main` first, including release tooling, docs/skills,
+  version and changelog updates; nothing updates `release` directly and
+  release-only commits are forbidden. The release tree must equal `main`'s
+  tree at promotion time; the `release` merge-commit SHA legitimately differs
+  from `main`.
 - **A commit can be released once.** If the current `release` HEAD already has a
   published release, no different release may be created from it. A draft at
   HEAD must be inspected manually: the script refuses it and never
@@ -46,30 +48,51 @@ intentionally removed; do not reintroduce a dispatchable release build.
 
 ## Guard workflow and ruleset
 
-`.github/workflows/release-promotion-guard.yml` triggers only on a push to
-`main`. It has `permissions: contents: read`, no secrets, and no build or
-publish logic. Its only job (and therefore its check context) is named
-`release-promotion-source`; it fails unless `GITHUB_REF` is exactly
-`refs/heads/main`. Do not add `workflow_dispatch`, pull-request triggers, or
-release logic to it.
+`.github/workflows/release-promotion-guard.yml` triggers only on
+`pull_request` targeting `release`. It has `permissions: contents: read`, no
+secrets, and no build or publish logic. Its only job (and therefore its check
+context) is named `release-promotion-source`. It checks out full history and
+fails unless:
+
+- the event is a pull request, the head repository is this repository, the
+  head branch is exactly `main`, and the base branch is exactly `release`;
+- the PR head SHA equals the current `origin/main` head (fetched and
+  re-checked; a main move during the run fails the job);
+- `merge-base(origin/release, origin/main)` exists and
+  `git diff --quiet <merge-base> origin/release --` is clean, so `release`
+  contains no content changes that are not in `main` since the previous
+  promotion. After a merge-commit promotion this merge-base is the previously
+  promoted main commit, so the check holds for the next promotion.
+
+Do not add `workflow_dispatch`, a push trigger, or release logic to it. GitHub
+enforces the required `release-promotion-source` check when the promotion PR
+merges; it is a `pull_request` check, not a check run on the release merge SHA.
 
 The release branch must have the active ruleset described by
-`scripts/release-branch-ruleset.json`: it blocks deletion and force-push,
-requires linear history and signed commits, and requires
-`release-promotion-source` from GitHub Actions (`integration_id 15368`). Apply
-it only after the workflow is on `main` and has produced a successful check on
-the bootstrap commit. The script verifies all of those protections from the
-effective branch rules, plus active enforcement and empty bypass actors from
-the rulesets API. Do not weaken or bypass this ruleset.
+`scripts/release-branch-ruleset.json`: deletion protection, non-fast-forward
+protection, required signatures, the required `release-promotion-source` check
+from GitHub Actions (`integration_id 15368`), and a `pull_request` rule whose
+`allowed_merge_methods` is exactly `["merge"]`. It has no
+`required_linear_history` rule. The script verifies all required protections
+from the effective branch rules (including merge-only pull request methods),
+plus active enforcement and empty bypass actors from the rulesets API. Apply
+the template to `release` before relying on the PR flow, and verify the
+effective release rules. Do not weaken or bypass this ruleset.
 
 ## Requirements
 
 - macOS, Node 24, pnpm, and authenticated `gh` (`gh auth status`).
-- A clean local checkout of `release` whose HEAD equals `origin/main` and
-  `origin/release` (`gh api repos/ansarisaqlain987/colima-manager/branches/...`).
-- The ruleset above is active, and its `release-promotion-source` check
-  succeeded on HEAD. A missing ruleset/check usually means the one-time
-  bootstrap below is unfinished, or the workflow is still running or failed.
+- A clean local checkout of `release` whose HEAD equals `origin/release` and
+  whose tree equals `origin/main` (`gh api` `branches/...` gives `commit.sha`
+  and `commit.commit.tree.sha`). A promoted release merge commit legitimately
+  has a different SHA from `origin/main`.
+- The PR-gated ruleset above is active: a merge-only `pull_request` rule, the
+  required `release-promotion-source` check from integration id 15368, no
+  `required_linear_history`, active enforcement, empty bypass actors. GitHub
+  enforced the required check when the promotion PR merged; the local script
+  does not look for a check run on the release merge SHA. A missing ruleset
+  or protection usually means the rollout below is unfinished. Do not bypass
+  it.
 - `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` agree
   on the SemVer version, and it is **greater** than the highest published
   release. Do the version bump and changelog edit on `main` first.
@@ -93,64 +116,65 @@ the rulesets API. Do not weaken or bypass this ruleset.
   in System Settings, or clearing the quarantine attribute with `xattr`; the
   release tooling does not automate any bypass or Apple step.
 
-## One-time bootstrap after this release tooling merges
+## Rollout after this change
 
-The guard workflow and ruleset do not exist until this change is on `main`. Do
-this after the feature PR merges, in order. Do not apply the ruleset before
-the guard workflow exists and has produced a check on `main`.
+At this snapshot `release` is already protected and 0.2.0 is released. The live
+release ruleset still allows `merge`, `squash`, and `rebase` and still requires
+linear history, so it does not yet match `scripts/release-branch-ruleset.json`.
+Complete this rollout before relying on the PR-gated content-mirror flow:
 
-1. Wait for the push to `main` to create a successful
-   `release-promotion-source` check run on the merge commit.
-2. While `release` is still unprotected, fast-forward `release` to the exact
-   `main` SHA. Do not force it:
-
-   ```bash
-   MAIN_SHA="$(gh api repos/ansarisaqlain987/colima-manager/branches/main --jq .commit.sha)"
-   RELEASE_SHA="$(gh api repos/ansarisaqlain987/colima-manager/branches/release --jq .commit.sha)"
-   echo "release=$RELEASE_SHA main=$MAIN_SHA"
-   gh api --method PATCH \
-     repos/ansarisaqlain987/colima-manager/git/refs/heads/release \
-     -f sha="$MAIN_SHA" -F force=false
-   ```
-
-   `force=false` makes GitHub reject anything that is not a fast-forward. If it
-   is rejected, stop and inspect; never use `force=true`.
-
-3. Apply the guarded ruleset from the repository template:
+1. Review the template. It removes `required_linear_history`, allows only
+   `["merge"]`, and requires `release-promotion-source` from GitHub Actions
+   (`integration_id 15368`) with active enforcement and empty bypass actors.
+2. Land this change on `main` through the normal PR flow. Include any release
+   tooling, workflow, docs/skills, version, or changelog changes on `main`
+   first; never update `release` directly.
+3. Update the existing `Release branch protection` ruleset from the template:
 
    ```bash
-   gh api --method POST \
-     repos/ansarisaqlain987/colima-manager/rulesets \
+   gh api repos/ansarisaqlain987/colima-manager/rulesets \
+     --jq '.[] | {id,name,target,enforcement}'
+   RULESET_ID="..." # id of the existing "Release branch protection" ruleset
+   gh api --method PUT \
+     "repos/ansarisaqlain987/colima-manager/rulesets/${RULESET_ID}" \
      --input scripts/release-branch-ruleset.json
    ```
 
-   It targets `refs/heads/release`, blocks deletion and force-push, and
-   requires linear history and signed commits, and requires
-   `release-promotion-source` from integration id `15368` (GitHub Actions),
-   with active enforcement and no bypass actors.
+   Verify the response shows `allowed_merge_methods` exactly `["merge"]`, no
+   `required_linear_history`, a `pull_request` rule, deletion and
+   non-fast-forward protection, signed commits, and the required
+   `release-promotion-source` check from integration id `15368`.
 
-4. Confirm the rules and check:
+4. Confirm the effective branch rules, then open the promotion PR:
 
    ```bash
    gh api repos/ansarisaqlain987/colima-manager/rules/branches/release
-   gh api repos/ansarisaqlain987/colima-manager/rulesets
    ```
 
-After bootstrap, every `release` promotion still has to satisfy the ruleset.
-Fast-forward `release` to a new `main` SHA with `force=false` only after that
-SHA's guard check succeeded. Then make the local `release` checkout match the
-same SHA and be clean before running the release script (it only reads remote
-branch SHAs via `gh`; it never fetches).
+   Open a `main → release` pull request. Wait for its `release-promotion-source`
+   check to pass and merge it with a **merge commit** (not squash or rebase).
+
+After rollout, every promotion is still a `main → release` PR. The merged
+release commit SHA differs from `main`, but its tree must equal `main`'s tree
+at promotion time. Then make the local `release` checkout clean and at
+`origin/release`; the script reads branch heads and trees via `gh api` and
+never fetches.
 
 ## Release workflow
 
-1. **Prepare on `main`.** Land the feature on `main`, include the version bump
-   and a non-empty `CHANGELOG.md` section for that version, plus any release
-   tooling or documentation changes, and wait for the guard job to pass on the
-   new `main` SHA.
-2. **Promote the exact commit.** Fast-forward `release` to that same SHA
-   (ruleset-protected, `force=false`) while the local checkout is clean, on
-   `release`, and at that SHA. Never release a release-only commit.
+1. **Prepare on `main`.** Land the feature on `main` through the normal PR
+   flow, include the version bump and a non-empty `CHANGELOG.md` section for
+   that version, plus any release tooling or documentation changes, and make
+   sure the `release-promotion-source` workflow is on `main` before opening the
+   promotion PR. The check runs on the promotion PR, not on pushes to `main`.
+2. **Promote via a `main → release` pull request.** Open a PR with head `main`
+   and base `release`, wait for `release-promotion-source` to pass, and merge
+   with a **merge commit** (not squash or rebase). This is the only way to
+   update `release`; never force-push it or push to it directly. The merged
+   release commit SHA differs from `main`, while its tree must equal `main`'s
+   tree at promotion time. Then fetch and check out `release` so local HEAD ==
+   `origin/release` and the local tree matches `origin/main`, and keep the
+   worktree clean.
 3. **Dry run guards and the plan.**
 
    ```bash
@@ -167,18 +191,21 @@ branch SHAs via `gh`; it never fetches).
    ```
 
    The script: checks CI is unset, branch and cleanliness, HEAD ==
-   `origin/main` == `origin/release`; requires the ruleset and a successful
-   `release-promotion-source` check; checks the three versions agree and are
-   greater than the highest published release; reads notes from `CHANGELOG.md`;
-   resolves every release and enumerates all repository tags at HEAD (plus
-   draft target SHA/ref) to refuse duplicates by commit SHA; requires only the
-   updater minisign signing environment; prints a preflight including
-   the unsigned-build/Gatekeeper warning; runs `pnpm build:macos` (app + DMG +
-   updater archive); validates that the app bundle, DMG, updater archive, and
-   `.sig` exist and are non-empty (optionally inspecting `codesign` only as a
-   non-fatal diagnostic); stages safe asset names; generates `latest.json`;
-   rechecks state; then runs `gh release create ... --draft --target <full HEAD
-SHA>`. It never publishes.
+   `origin/release`, and local HEAD tree == `origin/main` tree via `gh api`
+   branch heads and trees; requires the active ruleset with a merge-only
+   `pull_request` rule and the required `release-promotion-source` check from
+   GitHub Actions; does not look for a check run on the release merge SHA
+   (GitHub enforced that check when the PR merged); checks the three versions
+   agree and are greater than the highest published release; reads notes from
+   `CHANGELOG.md`; resolves every release and enumerates all repository tags at
+   HEAD (plus draft target SHA/ref) to refuse duplicates by commit SHA;
+   requires only the updater minisign signing environment; prints a preflight
+   including the unsigned-build/Gatekeeper warning; runs `pnpm build:macos`
+   (app + DMG + updater archive); validates that the app bundle, DMG, updater
+   archive, and `.sig` exist and are non-empty (optionally inspecting
+   `codesign` only as a non-fatal diagnostic); stages safe asset names;
+   generates `latest.json`; rechecks state; then runs `gh release create` in
+   draft mode targeting the full HEAD SHA. It never publishes.
 
 5. **Review the draft.** Check `isDraft:true`, the tag targets the full HEAD
    SHA, and the assets are present:
@@ -214,13 +241,19 @@ SHA>`. It never publishes.
 Stop and report the exact failure. Do not bypass a guard, resolve a duplicate by
 deleting/overwriting, or run a force command. In particular:
 
-- Ruleset missing or check absent/pending/failed: finish the one-time
-  bootstrap or wait for the guard workflow; never forge the context from
-  another GitHub App.
-- Branch/remote mismatch: promote the commit to `main` first, then fast-forward
-  `release`; do not create a release-only commit.
+- Ruleset missing or misconfigured: complete the rollout above and verify the
+  merge-only `pull_request` rule, removal of `required_linear_history`, and
+  the required check from integration id `15368`. A pending or failed
+  `release-promotion-source` check belongs on the `main → release` promotion
+  PR: inspect the Release Promotion Guard run, fix the PR, and wait for it to
+  pass; the post-merge script does not look up a check run on the release
+  merge SHA. Never forge the context from another GitHub App.
+- Branch/remote or content mismatch: promote the `main` content through a
+  `main → release` PR merged with a merge commit, then fetch and check out
+  `release`; do not create a release-only commit or update `release` directly.
 - Version/CHANGELOG failure: fix it on `main` through the normal PR flow,
-  promote again, and rerun. Do not edit release-only files.
+  promote again through a `main → release` PR merged with a merge commit, and
+  rerun. Do not edit release-only files.
 - Existing published release at HEAD: stop; that commit is already released.
 - Existing draft at HEAD: inspect it manually; the script will not delete,
   overwrite, or publish it. Reusing/updating it is a deliberate manual decision.

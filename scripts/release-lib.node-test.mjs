@@ -37,6 +37,8 @@ import {
 
 const HEAD = '0123456789abcdef0123456789abcdef01234567';
 const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
+const TREE = '1111111111111111111111111111111111111111';
+const OTHER_TREE = '2222222222222222222222222222222222222222';
 const CHECK_NAME = 'release-promotion-source';
 const ACTIONS_APP_ID = 15368;
 const RULESET_ID = 42;
@@ -48,8 +50,27 @@ const CHECK_RULE = {
   },
 };
 
+const PULL_REQUEST_RULE = {
+  type: 'pull_request',
+  parameters: {
+    allowed_merge_methods: ['merge'],
+    dismiss_stale_reviews_on_push: false,
+    require_code_owner_review: false,
+    require_extra_approval_for_unattributed_changes: true,
+    require_last_push_approval: false,
+    required_approving_review_count: 0,
+    required_review_thread_resolution: false,
+    required_reviewers: [],
+  },
+};
+
+const RULE_BY_TYPE = {
+  required_status_checks: CHECK_RULE,
+  pull_request: PULL_REQUEST_RULE,
+};
+
 const validRules = REQUIRED_RELEASE_RULE_TYPES.map((type) => ({
-  ...(type === 'required_status_checks' ? CHECK_RULE : { type }),
+  ...(RULE_BY_TYPE[type] ?? { type }),
   ruleset_id: RULESET_ID,
 }));
 
@@ -59,16 +80,7 @@ const validRuleset = {
   target: 'branch',
   enforcement: 'active',
   bypass_actors: [],
-  rules: REQUIRED_RELEASE_RULE_TYPES.map((type) => (type === 'required_status_checks' ? CHECK_RULE : { type })),
-};
-
-const successfulRun = {
-  id: 42,
-  name: CHECK_NAME,
-  head_sha: HEAD,
-  status: 'completed',
-  conclusion: 'success',
-  app: { id: ACTIONS_APP_ID },
+  rules: REQUIRED_RELEASE_RULE_TYPES.map((type) => RULE_BY_TYPE[type] ?? { type }),
 };
 
 const baseSource = {
@@ -79,6 +91,9 @@ const baseSource = {
   headSha: HEAD,
   mainSha: HEAD,
   releaseSha: HEAD,
+  headTreeSha: TREE,
+  mainTreeSha: TREE,
+  releaseTreeSha: TREE,
 };
 
 test('parseSemver accepts SemVer and rejects malformed versions', () => {
@@ -315,7 +330,7 @@ test('evaluateVersionOrder requires a version newer than the highest published r
   assert.equal(evaluateVersionOrder({ version: '0.2', releases }).ok, false);
 });
 
-test('evaluateReleaseSource accepts only a clean release checkout matching main and remote release', () => {
+test('evaluateReleaseSource accepts a clean release checkout whose tree matches origin/main', () => {
   assert.deepEqual(evaluateReleaseSource(baseSource), { ok: true, problems: [] });
 
   const ci = evaluateReleaseSource({ ...baseSource, ciSet: true });
@@ -335,47 +350,59 @@ test('evaluateReleaseSource accepts only a clean release checkout matching main 
   assert.match(repo.problems.join('\n'), /pinned to ansarisaqlain987\/colima-manager/);
 });
 
-test('evaluateReleaseSource rejects local HEAD, release, and main drift with promotion guidance', () => {
+test('evaluateReleaseSource allows merge-commit SHAs to differ when release and main trees match', () => {
+  const diverged = evaluateReleaseSource({
+    ...baseSource,
+    mainSha: HEAD,
+    headSha: OTHER,
+    releaseSha: OTHER,
+  });
+  assert.deepEqual(diverged, { ok: true, problems: [] });
+});
+
+test('evaluateReleaseSource rejects release content drift from main with promotion guidance', () => {
+  for (const override of [{ mainTreeSha: OTHER_TREE }, { headTreeSha: OTHER_TREE }, { releaseTreeSha: OTHER_TREE }]) {
+    const result = evaluateReleaseSource({ ...baseSource, ...override });
+    assert.equal(result.ok, false);
+    const text = result.problems.join('\n');
+    assert.match(text, /release content differs from main/);
+    assert.match(text, /Promote via a main→release PR merged with a merge commit/);
+  }
+});
+
+test('evaluateReleaseSource rejects local HEAD drift and missing commit or tree SHAs', () => {
   const staleHead = evaluateReleaseSource({ ...baseSource, headSha: OTHER });
   assert.equal(staleHead.ok, false);
-  assert.match(staleHead.problems.join('\n'), /Local HEAD .* is not origin\/main .* Promote this commit to main first/);
   assert.match(staleHead.problems.join('\n'), /Local HEAD .* is not origin\/release/);
+  assert.match(staleHead.problems.join('\n'), /main→release PR merged with a merge commit/);
 
   const staleRelease = evaluateReleaseSource({ ...baseSource, releaseSha: OTHER });
   assert.equal(staleRelease.ok, false);
-  assert.match(staleRelease.problems.join('\n'), /origin\/release .* is not origin\/main .* exact fast-forward mirror/);
-
-  const staleMain = evaluateReleaseSource({ ...baseSource, mainSha: OTHER });
-  assert.equal(staleMain.ok, false);
-  assert.match(staleMain.problems.join('\n'), /origin\/release .* is not origin\/main/);
-  assert.match(staleMain.problems.join('\n'), /Local HEAD .* is not origin\/main/);
+  assert.match(staleRelease.problems.join('\n'), /Local HEAD .* is not origin\/release/);
 
   const missingSha = evaluateReleaseSource({ ...baseSource, headSha: 'not-a-sha' });
   assert.equal(missingSha.ok, false);
   assert.match(missingSha.problems.join('\n'), /Could not determine the full local HEAD commit SHA/);
+
+  const missingTree = evaluateReleaseSource({ ...baseSource, mainTreeSha: undefined });
+  assert.equal(missingTree.ok, false);
+  assert.match(missingTree.problems.join('\n'), /Could not determine the full origin\/main tree SHA/);
 });
 
-test('evaluatePromotionGate accepts a successful GitHub Actions check with the complete ruleset', () => {
-  const result = evaluatePromotionGate({
-    headSha: HEAD,
-    rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [successfulRun],
-  });
+test('evaluatePromotionGate accepts a complete PR-gated ruleset', () => {
+  const result = evaluatePromotionGate({ rules: validRules, rulesets: [validRuleset] });
   assert.equal(result.ok, true);
   assert.deepEqual(result.problems, []);
-  assert.equal(result.latestCheckRun, successfulRun);
 });
 
 test('evaluatePromotionGate fails clearly when the ruleset is missing or misconfigured', () => {
-  const noRuleset = evaluatePromotionGate({ headSha: HEAD, rules: [], checkRuns: [successfulRun] });
+  const noRuleset = evaluatePromotionGate({ rules: [] });
   assert.equal(noRuleset.ok, false);
-  assert.match(noRuleset.problems.join('\n'), /not yet protected by a ruleset/);
-  assert.match(noRuleset.problems.join('\n'), /bootstrap/);
+  assert.match(noRuleset.problems.join('\n'), /not protected by a ruleset that requires/);
+  assert.match(noRuleset.problems.join('\n'), /Apply the PR-gated content-mirror ruleset template/);
   assert.match(noRuleset.problems.join('\n'), /integration_id 15368/);
 
   const wrongIntegration = evaluatePromotionGate({
-    headSha: HEAD,
     rules: validRules.map((rule) =>
       rule.type === 'required_status_checks'
         ? {
@@ -385,7 +412,6 @@ test('evaluatePromotionGate fails clearly when the ruleset is missing or misconf
         : rule,
     ),
     rulesets: [validRuleset],
-    checkRuns: [successfulRun],
   });
   assert.equal(wrongIntegration.ok, false);
   assert.match(wrongIntegration.problems.join('\n'), /integration_id 999; expected 15368/);
@@ -394,40 +420,44 @@ test('evaluatePromotionGate fails clearly when the ruleset is missing or misconf
 test('evaluatePromotionGate requires every template rule type and reports missing protections', () => {
   for (const type of REQUIRED_RELEASE_RULE_TYPES) {
     const result = evaluatePromotionGate({
-      headSha: HEAD,
       rules: validRules.filter((rule) => rule.type !== type),
       rulesets: [{ ...validRuleset, rules: validRuleset.rules.filter((rule) => rule.type !== type) }],
-      checkRuns: [successfulRun],
     });
     assert.equal(result.ok, false, `missing ${type} must fail`);
     const text = result.problems.join('\n');
     if (type === 'required_status_checks') {
-      assert.match(text, /not yet protected by a ruleset that requires/);
+      assert.match(text, /not protected by a ruleset that requires/);
     } else {
       assert.match(text, new RegExp(`missing the "${type}" protection`));
     }
   }
 
   const onlyCheckRule = evaluatePromotionGate({
-    headSha: HEAD,
     rules: [validRules.find((rule) => rule.type === 'required_status_checks')],
     rulesets: [validRuleset],
-    checkRuns: [successfulRun],
   });
   assert.equal(onlyCheckRule.ok, false);
   const text = onlyCheckRule.problems.join('\n');
-  for (const type of ['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures']) {
+  for (const type of ['deletion', 'non_fast_forward', 'required_signatures', 'pull_request']) {
     assert.match(text, new RegExp(`missing the "${type}" protection`));
   }
+});
+
+test('evaluatePromotionGate rejects remaining required_linear_history protection', () => {
+  const result = evaluatePromotionGate({
+    rules: [...validRules, { type: 'required_linear_history', ruleset_id: RULESET_ID }],
+    rulesets: [{ ...validRuleset, rules: [...validRuleset.rules, { type: 'required_linear_history' }] }],
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.problems.join('\n'), /still require linear history/);
+  assert.match(result.problems.join('\n'), /remove required_linear_history/);
 });
 
 test('evaluatePromotionGate requires active enforcement and no bypass actors from the rulesets API', () => {
   const evaluate = (ruleset) =>
     evaluatePromotionGate({
-      headSha: HEAD,
       rules: validRules,
       rulesets: [ruleset],
-      checkRuns: [successfulRun],
     });
 
   const evaluateMode = evaluate({ ...validRuleset, enforcement: 'evaluate' });
@@ -453,93 +483,74 @@ test('evaluatePromotionGate requires active enforcement and no bypass actors fro
 
 test('evaluatePromotionGate fails closed when effective rules lack verifiable ruleset metadata', () => {
   const missingRuleset = evaluatePromotionGate({
-    headSha: HEAD,
     rules: validRules,
     rulesets: [],
-    checkRuns: [successfulRun],
   });
   assert.equal(missingRuleset.ok, false);
   assert.match(missingRuleset.problems.join('\n'), /Could not load ruleset id 42/);
 
   const missingId = evaluatePromotionGate({
-    headSha: HEAD,
     rules: validRules.map(({ ruleset_id: _rulesetId, ...rule }) => rule),
     rulesets: [validRuleset],
-    checkRuns: [successfulRun],
   });
   assert.equal(missingId.ok, false);
   assert.match(missingId.problems.join('\n'), /does not report its source ruleset_id/);
 
   const inconsistent = evaluatePromotionGate({
-    headSha: HEAD,
     rules: validRules,
     rulesets: [{ ...validRuleset, rules: validRuleset.rules.filter((rule) => rule.type !== 'deletion') }],
-    checkRuns: [successfulRun],
   });
   assert.equal(inconsistent.ok, false);
   assert.match(inconsistent.problems.join('\n'), /do not contain the "deletion" rule/);
 });
 
-test('evaluatePromotionGate rejects absent, pending, failed, and wrong-app checks', () => {
-  const absent = evaluatePromotionGate({
-    headSha: HEAD,
-    rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [],
+test('evaluatePromotionGate rejects missing or non-merge-only pull_request protection', () => {
+  const missingRule = evaluatePromotionGate({
+    rules: validRules.filter((rule) => rule.type !== 'pull_request'),
+    rulesets: [{ ...validRuleset, rules: validRuleset.rules.filter((rule) => rule.type !== 'pull_request') }],
   });
-  assert.equal(absent.ok, false);
-  assert.match(absent.problems.join('\n'), /No "release-promotion-source" check run from GitHub Actions/);
-  assert.match(absent.problems.join('\n'), /bootstrap\/check may still be pending/);
+  assert.equal(missingRule.ok, false);
+  assert.match(missingRule.problems.join('\n'), /missing the "pull_request" protection/);
 
-  const pending = evaluatePromotionGate({
-    headSha: HEAD,
-    rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [{ ...successfulRun, status: 'in_progress', conclusion: null }],
-  });
-  assert.equal(pending.ok, false);
-  assert.match(pending.problems.join('\n'), /in_progress/);
+  const evaluateWithMethods = (methods) => {
+    const parameters = { ...PULL_REQUEST_RULE.parameters };
+    if (methods === undefined) delete parameters.allowed_merge_methods;
+    else parameters.allowed_merge_methods = methods;
+    return evaluatePromotionGate({
+      rules: validRules.map((rule) => (rule.type === 'pull_request' ? { ...rule, parameters } : rule)),
+      rulesets: [validRuleset],
+    });
+  };
 
-  const failed = evaluatePromotionGate({
-    headSha: HEAD,
-    rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [{ ...successfulRun, conclusion: 'failure' }],
-  });
-  assert.equal(failed.ok, false);
-  assert.match(failed.problems.join('\n'), /completed\/failure/);
-
-  const wrongApp = evaluatePromotionGate({
-    headSha: HEAD,
-    rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [{ ...successfulRun, app: { id: 999 } }],
-  });
-  assert.equal(wrongApp.ok, false);
-  assert.match(wrongApp.problems.join('\n'), /No "release-promotion-source" check run from GitHub Actions/);
-
-  const otherSha = evaluatePromotionGate({
-    headSha: HEAD,
-    rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [{ ...successfulRun, head_sha: OTHER }],
-  });
-  assert.equal(otherSha.ok, false);
+  for (const methods of [undefined, null, 'merge', [], ['squash'], ['merge', 'squash'], ['merge', 'merge']]) {
+    const result = evaluateWithMethods(methods);
+    assert.equal(result.ok, false, `allowed_merge_methods ${JSON.stringify(methods)} must fail`);
+    const text = result.problems.join('\n');
+    assert.match(text, /allowed_merge_methods/);
+    assert.match(text, /merge commits only/);
+  }
 });
 
-test('evaluatePromotionGate evaluates only the latest GitHub Actions check run', () => {
+test('evaluatePromotionGate validates merge-only pull_request details from the rulesets API', () => {
   const result = evaluatePromotionGate({
-    headSha: HEAD,
     rules: validRules,
-    rulesets: [validRuleset],
-    checkRuns: [
-      { ...successfulRun, id: 10, conclusion: 'success' },
-      { ...successfulRun, id: 11, conclusion: 'failure' },
+    rulesets: [
+      {
+        ...validRuleset,
+        rules: validRuleset.rules.map((rule) =>
+          rule.type === 'pull_request'
+            ? {
+                ...rule,
+                parameters: { ...PULL_REQUEST_RULE.parameters, allowed_merge_methods: ['squash'] },
+              }
+            : rule,
+        ),
+      },
     ],
   });
   assert.equal(result.ok, false);
-  assert.equal(result.latestCheckRun.id, 11);
-  assert.match(result.problems.join('\n'), /completed\/failure/);
+  assert.match(result.problems.join('\n'), /ruleset "Release branch protection" \(id 42\)/);
+  assert.match(result.problems.join('\n'), /allowed_merge_methods/);
 });
 
 test('evaluateUpdaterSigningPreflight needs only the updater key, never Apple credentials', () => {
@@ -628,10 +639,18 @@ test('formatReleasePlan describes an unsigned GitHub Release and warns about Gat
 
   assert.match(text, /Colima Manager release preflight/);
   assert.match(text, /source:       release at 0123456789abcdef/);
-  assert.match(text, /equals origin\/release and origin\/main/);
-  assert.ok(!text.includes('may differ'));
-  assert.match(text, /promotion:    release-promotion-source from GitHub Actions succeeded on HEAD/);
-  assert.match(text, /ruleset:      active release-branch protections verified, including the required check/);
+  assert.match(text, /clean; equals origin\/release; content\/tree matches origin\/main; SHAs may differ/);
+  assert.ok(!text.includes('equals origin/main'));
+  assert.ok(!text.includes('exact fast-forward mirror'));
+  assert.ok(!text.includes('succeeded on HEAD'));
+  assert.match(
+    text,
+    /promotion:    active release ruleset requires a main→release PR and the release-promotion-source check; merge commits only/,
+  );
+  assert.match(
+    text,
+    /ruleset:      active release-branch protections verified \(merge-only pull_request, required check from GitHub Actions\); no bypass actors/,
+  );
   assert.match(text, /distribution: GitHub Releases only; no App Store, TestFlight/);
   assert.match(text, /app signing:  unsigned or Tauri default ad-hoc/);
   assert.match(text, /Gatekeeper may warn or block/);
@@ -968,24 +987,61 @@ test('release-branch ruleset template pins the promotion check and required prot
 
   const ruleTypes = ruleset.rules.map((rule) => rule.type);
   assert.deepEqual([...ruleTypes].sort(), [...REQUIRED_RELEASE_RULE_TYPES].sort());
+  assert.ok(!ruleTypes.includes('required_linear_history'));
 
   const statusRule = ruleset.rules.find((rule) => rule.type === 'required_status_checks');
   assert.deepEqual(statusRule.parameters.required_status_checks, [
     { context: CHECK_NAME, integration_id: ACTIONS_APP_ID },
   ]);
+
+  const pullRequestRule = ruleset.rules.find((rule) => rule.type === 'pull_request');
+  assert.deepEqual(pullRequestRule.parameters.allowed_merge_methods, ['merge']);
+
+  const gate = evaluatePromotionGate({
+    rules: ruleset.rules.map((rule) => ({ ...rule, ruleset_id: RULESET_ID })),
+    rulesets: [{ ...ruleset, id: RULESET_ID }],
+  });
+  assert.equal(gate.ok, true, gate.problems.join('\n'));
 });
 
-test('release-promotion guard runs only on main pushes and creates the required check', () => {
+test('release-promotion guard runs on pull requests to release and verifies provenance and content', () => {
   const workflow = fs.readFileSync(
     new URL('../.github/workflows/release-promotion-guard.yml', import.meta.url),
     'utf8',
   );
   assert.match(workflow, /^name: Release Promotion Guard$/m);
-  assert.match(workflow, /^'on':\s*\n\s+push:\s*\n\s+branches:\s*\n\s+- main$/m);
+  assert.match(workflow, /^'on':\s*\n\s+pull_request:\s*\n\s+branches:\s*\n\s+- release$/m);
   assert.match(workflow, /^permissions:\s*\n\s+contents: read$/m);
   assert.match(workflow, /^jobs:\s*\n\s+release-promotion-source:\s*\n\s+name: release-promotion-source$/m);
-  assert.match(workflow, /GITHUB_REF: \$\{\{ github\.ref \}\}/);
-  assert.match(workflow, /"\$GITHUB_REF" != "refs\/heads\/main"/);
+  assert.match(workflow, /uses: actions\/checkout@v4/);
+  assert.match(workflow, /fetch-depth: 0/);
+  assert.match(workflow, /EVENT_NAME: \$\{\{ github\.event_name \}\}/);
+  assert.match(workflow, /PR_HEAD_REPO: \$\{\{ github\.event\.pull_request\.head\.repo\.full_name \}\}/);
+  assert.match(workflow, /PR_HEAD_BRANCH: \$\{\{ github\.event\.pull_request\.head\.ref \}\}/);
+  assert.match(workflow, /PR_BASE_BRANCH: \$\{\{ github\.event\.pull_request\.base\.ref \}\}/);
+  assert.match(workflow, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+  assert.match(workflow, /\[ "\$EVENT_NAME" = "pull_request" \]/);
+  assert.match(workflow, /\[ "\$PR_HEAD_REPO" = "\$REPOSITORY" \]/);
+  assert.match(workflow, /\[ "\$PR_HEAD_BRANCH" = "main" \]/);
+  assert.match(workflow, /\[ "\$PR_BASE_BRANCH" = "release" \]/);
+  assert.match(workflow, /refs\/heads\/main:refs\/remotes\/origin\/main/);
+  assert.match(workflow, /refs\/heads\/release:refs\/remotes\/origin\/release/);
+  assert.match(workflow, /git merge-base refs\/remotes\/origin\/release refs\/remotes\/origin\/main/);
+  assert.match(workflow, /git diff --quiet "\$MERGE_BASE" refs\/remotes\/origin\/release --/);
+  assert.match(workflow, /\[ "\$PR_HEAD_SHA" = "\$MAIN_SHA" \]/);
+  assert.match(workflow, /origin\/main moved during the check/);
+});
+
+test('release-promotion guard has no push trigger, dispatch, or release build/publish logic', () => {
+  const workflow = fs.readFileSync(
+    new URL('../.github/workflows/release-promotion-guard.yml', import.meta.url),
+    'utf8',
+  );
+  assert.ok(!/^\s{2}push:/m.test(workflow));
   assert.ok(!workflow.includes('workflow_dispatch'));
-  assert.ok(!workflow.includes('pull_request'));
+  assert.ok(!workflow.includes('pull_request_target'));
+  assert.ok(!workflow.includes('secrets.'));
+  assert.ok(!/\b(preview|build|publish)\b/i.test(workflow));
+  assert.ok(!/pnpm|npm|tauri|cargo|upload-artifact|gh release/.test(workflow));
+  assert.ok(!/\bwrite\b/i.test(workflow));
 });

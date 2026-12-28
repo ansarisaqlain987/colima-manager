@@ -873,34 +873,47 @@ notification permission command or notification plugin JS API.
 
 Releases are manual and local; there is no CI release workflow
 (`.github/workflows/release-macos.yml` was removed). The only release-related
-workflow is `.github/workflows/release-promotion-guard.yml`: it runs on `push`
-to `main` with `permissions: contents: read`, no secrets, and no build/publish
-steps. Its job/check is named `release-promotion-source` and fails unless the
-ref is `refs/heads/main`. It supplies the required status check for promoting a
-commit; it does not build a release. GitHub Releases is the only distribution
-channel; there is no App Store, TestFlight, or Apple-hosted distribution.
+workflow is `.github/workflows/release-promotion-guard.yml`: it runs on
+`pull_request` targeting `release` with `permissions: contents: read`, no
+secrets, and no build/publish steps. Its job/check is named
+`release-promotion-source`; it verifies that the PR is from this repository's
+`main` branch, its head SHA equals the current `origin/main`, and that
+`origin/release` has no content changes outside `main` since
+`merge-base(origin/release, origin/main)` (using a full-history
+checkout/fetch). It supplies the required status check for a promotion PR; it
+does not build a release. GitHub Releases is the only distribution channel;
+there is no App Store, TestFlight, or Apple-hosted distribution.
 
-- Only the `release` branch can be released, and it must be an exact
-  fast-forward mirror of `main` (same commit SHA). All changes land on `main`
-  first, including release tooling, docs/skills, and version/changelog updates;
-  never add release-only commits or rewrite history.
+- Only the `release` branch can be released. Promotion is a `main → release`
+  pull request merged with a **merge commit** (not squash or rebase); all
+  changes land on `main` first, including release tooling, docs/skills, and
+  version/changelog updates. `release` never changes directly and release-only
+  commits or history rewrites are forbidden. The release tree must equal
+  `main`'s tree at promotion time; the release merge-commit SHA legitimately
+  differs from `main`.
 - `pnpm release:macos --dry-run` runs read-only `gh api` guards and prints the
   plan. `pnpm release:macos` requires macOS, `CI` unset, a clean worktree on
-  `release`, local HEAD == `origin/main` == `origin/release`, an active
-  `release` ruleset requiring `release-promotion-source` from GitHub Actions
-  (integration id 15368) with a successful latest check on HEAD, and the pinned
-  repository. The promotion gate checks that the effective branch rules include
-  every template protection (deletion, non-fast-forward, linear history, signed
-  commits, and the required check) and that each source ruleset is actively
-  enforced with empty bypass actors. It also requires the three version files to
-  agree with a version greater than the highest published release, a non-empty
-  `CHANGELOG.md` section for that version, no existing intended tag/release, and
-  no published release, draft, or repository tag targeting the same commit SHA
-  (duplicate detection resolves releases and tags to commit SHAs, not commit
-  messages). It checks only the updater minisign signing key
-  (`TAURI_SIGNING_PRIVATE_KEY`, default `~/.tauri/colima-manager.key`) without
-  printing its value; no Apple signing credentials or certificates are required,
-  and inherited `APPLE_*` variables are stripped from the Tauri build environment.
+  `release`, local HEAD == `origin/release`, and a local `HEAD^{tree}` equal to
+  the `commit.commit.tree.sha` returned for `origin/main` (branch heads and
+  trees come from `gh api branches/...`, not a local `origin/main` ref). It
+  requires the pinned repository and an active `release` ruleset that includes
+  the merge-only `pull_request` rule, the required `release-promotion-source`
+  check from GitHub Actions (integration id 15368),
+  deletion/non-fast-forward/signed-commit protections, active enforcement, and
+  empty bypass actors. The gate also rejects a lingering
+  `required_linear_history` rule, missing/malformed/multiple allowed merge
+  methods, and missing or wrong-integration check entries. GitHub enforced the
+  required check when the promotion PR merged; the post-merge script verifies
+  the active ruleset and content equality, not a check run on the release merge
+  SHA. It also requires the three version files to agree with a version greater
+  than the highest published release, a non-empty `CHANGELOG.md` section for
+  that version, no existing intended tag/release, and no published release,
+  draft, or repository tag targeting the same commit SHA (duplicate detection
+  resolves releases and tags to commit SHAs, not commit messages). It checks
+  only the updater minisign signing key (`TAURI_SIGNING_PRIVATE_KEY`, default
+  `~/.tauri/colima-manager.key`) without printing its value; no Apple signing
+  credentials or certificates are required, and inherited `APPLE_*` variables
+  are stripped from the Tauri build environment.
 - The script runs `pnpm build:macos`. The `.app` and DMG are unsigned or use
   Tauri's default ad-hoc signature; no Apple Developer ID signing or
   notarization is required or performed. Gatekeeper may warn or block the
@@ -916,20 +929,24 @@ channel; there is no App Store, TestFlight, or Apple-hosted distribution.
   `darwin-<arch>` and `darwin-<arch>-app`. It never publishes, deletes,
   overwrites, force-pushes, or moves tags.
 - `.github/workflows/release-promotion-guard.yml`,
-  `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, linear
-  history, signed commits, the required `release-promotion-source` check from
-  integration id 15368, no bypass actors), and the 39 Node tests
-  (`pnpm test:release`) make up the guard tooling. `pnpm verify` includes those
-  tests.
-- **Bootstrap is pending at this snapshot.** The ruleset has not been applied
-  yet and `release` is currently unprotected. After the feature merges to
-  `main`: wait for the successful `release-promotion-source` check on that
-  merge commit, fast-forward `release` while it is still unprotected
-  (`force=false`), then apply `scripts/release-branch-ruleset.json` to
-  `release` and verify
-  `GET /repos/ansarisaqlain987/colima-manager/rules/branches/release`. The
-  release script fails closed until this is done. The step-by-step commands
-  live in [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
+  `scripts/release-branch-ruleset.json` (deletion, non-fast-forward, signed
+  commits, merge-only `pull_request`, the required `release-promotion-source`
+  check from integration id 15368, no required linear history, no bypass
+  actors), and the 43 Node tests (`pnpm test:release`) make up the guard
+  tooling. `pnpm verify` includes those tests.
+- **Rollout state at this snapshot.** `release` is protected and 0.2.0 is
+  released. The live release ruleset still needs to be updated to the
+  template: `allowed_merge_methods` must become exactly `["merge"]` and
+  `required_linear_history` must be removed. Apply
+  `scripts/release-branch-ruleset.json` to `release`, land this change on
+  `main`, then promote it through a `main → release` PR merged with a merge
+  commit; the required `release-promotion-source` check must pass before the
+  merge. Verify
+  `GET /repos/ansarisaqlain987/colima-manager/rules/branches/release` and the
+  branch rules show the merge-only PR rule and the required check. The script
+  fails closed until the active ruleset and content match. Step-by-step
+  commands live in
+  [`.skills/publish-release/SKILL.md`](../.skills/publish-release/SKILL.md).
 - **Distribution and signing state:** GitHub Releases is the only distribution
   channel. Local release builds are unsigned or Tauri default ad-hoc; Apple
   Developer ID signing and notarization are intentionally not used, and
@@ -987,8 +1004,8 @@ changing it:
   automatic relaunch. `open_repository` opens the fixed GitHub URL. Version
   0.2.0 is the first updater-capable version; 0.1.0 needs a manual DMG install.
   Local GitHub Release builds are unsigned or Tauri default ad-hoc (Gatekeeper
-  may warn on first launch), and the release ruleset bootstrap is still
-  pending.
+  may warn on first launch), and the release ruleset rollout to merge-only PR
+  gating is still pending.
 - The header **Preferences** dialog (via `usePreferences`) is available even
   when Colima is missing or unavailable. It controls auto-refresh/interval,
   background notifications, confirm before stopping, default profile, launch at
