@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useColima } from './hooks/useColima';
 import { usePreferences, type ResetPreferencesOutcome } from './hooks/usePreferences';
+import { AboutUpdates } from './components/AboutUpdates';
 import { ActivityPanel } from './components/ActivityPanel';
 import { HealthPanel } from './components/HealthPanel';
 import { KubernetesFailureGuidance } from './components/KubernetesFailureGuidance';
@@ -316,6 +317,14 @@ function App() {
       await invoke('open_k3s_requirements');
     } catch (error) {
       reportActionError(`Could not open the k3s requirements guide: ${errorMessage(error)}`);
+    }
+  };
+
+  const openRepository = async () => {
+    try {
+      await invoke('open_repository');
+    } catch (error) {
+      reportActionError(`Could not open the repository: ${errorMessage(error)}`);
     }
   };
 
@@ -725,6 +734,13 @@ function App() {
           onCopy={() => void copyDiagnostics()}
           onInstall={() => void openInstallGuide()}
           onUpdate={() => void openUpdateGuide()}
+        />
+
+        <AboutUpdates
+          diagnostics={diagnostics}
+          diagnosticsLoading={diagnosticsLoading}
+          busy={busy}
+          onOpenRepository={() => void openRepository()}
         />
 
         <footer className="footer">

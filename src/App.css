@@ -855,7 +855,8 @@ body {
 .profiles-card,
 .new-profile-card,
 .setup-card,
-.health-panel {
+.health-panel,
+.about-updates {
   margin-bottom: 1.25rem;
   padding: 1.1rem 1.25rem;
   border-radius: 16px;
@@ -1218,6 +1219,161 @@ body {
   font-size: 0.8rem;
 }
 
+.about-updates-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+}
+
+.about-updates-heading h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+
+.about-updates-version {
+  margin: 0;
+  color: #5a5a5a;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.about-updates-version-label {
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.about-updates-grid {
+  margin: 0.7rem 0 0;
+}
+
+.about-updates-grid dt {
+  color: #5a5a5a;
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.about-updates-grid dd {
+  margin: 0.15rem 0 0;
+  color: #1a1a1a;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.about-updates-hint {
+  margin: 0.55rem 0 0;
+  color: #5a5a5a;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.about-updates-actions,
+.about-updates-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.about-updates-actions .btn,
+.about-updates-result-actions .btn {
+  flex: none;
+  padding: 0.45rem 0.8rem;
+  font-size: 0.8rem;
+}
+
+.about-updates-result {
+  margin-top: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.about-updates-result h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.about-updates-date {
+  margin: 0;
+  color: #5a5a5a;
+  font-size: 0.78rem;
+}
+
+.about-updates-notes-heading {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.about-updates-body {
+  max-height: 11rem;
+  margin: 0;
+  padding: 0.55rem 0.65rem;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.04);
+  color: #333;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.about-updates-error,
+.about-updates-wait {
+  margin: 0.65rem 0 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.about-updates-error {
+  color: #b91c1c;
+}
+
+.about-updates-wait {
+  color: #92400e;
+}
+
+.about-updates-success {
+  margin: 0;
+  color: #166534;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.about-updates-success span {
+  margin-right: 0.25rem;
+}
+
+.about-updates-progress {
+  margin-top: 0.65rem;
+  color: #5a5a5a;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.about-updates-progress p {
+  margin: 0 0 0.35rem;
+}
+
+.about-updates-progress progress {
+  display: block;
+  width: 100%;
+  height: 0.45rem;
+  accent-color: #4338ca;
+}
+
 .activity-log-actions {
   margin: 0.5rem 0;
 }
@@ -1245,7 +1401,8 @@ body {
   .profiles-card,
   .new-profile-card,
   .setup-card,
-  .health-panel {
+  .health-panel,
+  .about-updates {
     color: #e8e8e8;
     background: rgba(30, 30, 50, 0.95);
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
@@ -1338,12 +1495,62 @@ body {
   .health-error {
     color: #fca5a5;
   }
+
+  .about-updates-version,
+  .about-updates-grid dt,
+  .about-updates-hint,
+  .about-updates-date,
+  .about-updates-progress {
+    color: #bbb;
+  }
+
+  .about-updates-grid dd {
+    color: #ddd;
+  }
+
+  .about-updates-result {
+    border-top-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .about-updates-notes-heading {
+    color: #f0f0f0;
+  }
+
+  .about-updates-body {
+    color: #ddd;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .about-updates-error {
+    color: #fca5a5;
+  }
+
+  .about-updates-wait {
+    color: #fcd34d;
+  }
+
+  .about-updates-success {
+    color: #86efac;
+  }
+
+  .about-updates-progress progress {
+    accent-color: #a5b4fc;
+  }
 }
 
 @media (max-width: 560px) {
   .profile-list,
   .health-grid {
     grid-template-columns: 1fr;
+  }
+
+  .about-updates {
+    padding: 0.95rem 1rem;
+  }
+
+  .about-updates-actions .btn,
+  .about-updates-result-actions .btn {
+    flex: 1 1 auto;
   }
 
   .stale-detail {
